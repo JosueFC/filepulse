@@ -19,6 +19,6 @@ def test_core_imports_without_streamlit():
     core_modules = [m for m in sys.modules if m.startswith("app.core")]
     for name in core_modules:
         mod = sys.modules[name]
-        assert "streamlit" not in getattr(mod, "__dict__", {}), (
-            f"{name} appears to reference streamlit; core must stay UI-free."
-        )
+        assert "streamlit" not in getattr(
+            mod, "__dict__", {}
+        ), f"{name} appears to reference streamlit; core must stay UI-free."
