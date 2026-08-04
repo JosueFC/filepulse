@@ -55,6 +55,10 @@ filepulse/
 
 The `core` / `ui` split is the load-bearing architectural choice — see [ADR-0001](docs/adr/0001-separate-core-from-ui.md) for the reasoning.
 
+## Known Limitations
+
+- **Dataset project configuration is not persisted.** `app/core/config.py` defines a `DatasetProject` (primary key, date column, dimension columns, metric columns) with JSON export/import (`to_json`/`from_json`, `save_config`/`load_config`). This is a stand-in for real, database-backed persistence — there is no storage layer yet. A configuration only survives between sessions if the user manually downloads the JSON from the UI and re-uploads it later. Re-importing a saved config against a different file re-validates every referenced column against that file's schema, so a stale or mismatched config fails with a clear error rather than silently applying.
+
 ## Development
 
 - **Formatting**: `black .`
