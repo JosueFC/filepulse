@@ -6,6 +6,7 @@ inference live in app.core.ingestion and app.core.config — see docs/adr/0001
 for why.
 """
 
+import pandas as pd
 import streamlit as st
 
 from app.core.config import (
@@ -15,6 +16,7 @@ from app.core.config import (
     validate_against_schema,
 )
 from app.core.ingestion import IngestionError, load_csv, schema_to_dataframe
+from app.core.profiler import profile_dataset
 
 st.set_page_config(page_title="FilePulse — Upload", page_icon="📤", layout="wide")
 
@@ -122,3 +124,60 @@ else:
                     file_name=f"{project.name.strip().replace(' ', '_').lower()}_config.json",
                     mime="application/json",
                 )
+
+                # --- Profiler report ---------------------------------
+                st.divider()
+                st.subheader("Profiler report")
+
+                try:
+                    report = profile_dataset(df, project)
+                except ConfigError as exc:
+                    st.error(f"Could not profile this dataset: {exc}")
+                else:
+                    overview_col1, overview_col2 = st.columns(2)
+                    overview_col1.metric("Rows", f"{report.row_count:,}")
+                    overview_col2.metric("Columns", report.column_count)
+
+                    st.markdown("**Column summary**")
+                    column_rows = [
+                        {
+                            "column": c.name,
+                            "null_count": c.null_count,
+                            "null_rate": f"{c.null_rate:.1%}",
+                            "distinct_count": c.distinct_count,
+                        }
+                        for c in report.columns
+                    ]
+                    st.dataframe(pd.DataFrame(column_rows), width="stretch", hide_index=True)
+
+                    if report.metric_summaries:
+                        st.markdown("**Metric summary**")
+                        metric_rows = [
+                            {
+                                "metric": m.name,
+                                "mean": m.mean,
+                                "std": m.std,
+                                "min": m.min,
+                                "max": m.max,
+                            }
+                            for m in report.metric_summaries
+                        ]
+                        st.dataframe(pd.DataFrame(metric_rows), width="stretch", hide_index=True)
+
+                    st.markdown("**Primary key duplicates**")
+                    dup_col1, dup_col2 = st.columns(2)
+                    dup_col1.metric(
+                        "Duplicated key values", report.primary_key_duplicate_group_count
+                    )
+                    dup_col2.metric("Rows involved", report.primary_key_duplicate_row_count)
+
+                    st.markdown("**Date range**")
+                    date_col1, date_col2, date_col3 = st.columns(3)
+                    date_col1.metric("Min date", report.date_min or "—")
+                    date_col2.metric("Max date", report.date_max or "—")
+                    date_col3.metric("Unparseable dates", report.date_unparseable_count)
+
+                    with st.expander("View SQL used"):
+                        for label, sql in report.sql_statements.items():
+                            st.caption(label)
+                            st.code(sql, language="sql")
