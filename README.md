@@ -6,6 +6,16 @@ A Streamlit app for exploring, profiling, and monitoring file-based datasets (CS
 
 Ad-hoc file exploration usually means spinning up a notebook, writing the same profiling boilerplate, and eyeballing outputs. FilePulse packages that workflow into a repeatable app you can share with less-technical collaborators, while keeping the underlying logic pure and testable so it can also be reused from scripts, notebooks, or scheduled jobs.
 
+## Current Status (`v0.1-profiler`)
+
+What works today, end to end, in the Streamlit UI:
+
+- **Upload a CSV** and see its inferred column schema (`app/core/ingestion.py`).
+- **Configure a "dataset project"** — pick the primary key, date column, dimension columns, and metric columns from the uploaded file's columns, with validation against the actual schema (`app/core/config.py`). Export/import the configuration as JSON.
+- **Profile the dataset via DuckDB** — row/column counts, per-column null and distinct stats, mean/std/min/max for metric columns, primary-key duplicate counts, and date-column min/max, with the underlying SQL visible in the UI (`app/core/profiler.py`).
+
+Not yet built: drift detection, anomaly scoring, multi-file support, and any real persistence layer (configs are JSON-file round-trips today, not database-backed — see "Known Limitations" below). See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for how the pieces fit together and why DuckDB does the analytical work instead of pandas.
+
 ## Setup
 
 Requires Python 3.10 or newer.
@@ -38,13 +48,17 @@ pytest
 filepulse/
 ├── app/
 │   ├── core/          # Pure Python + SQL logic. No Streamlit imports.
-│   │                  # Profiling, drift detection, DuckDB queries,
-│   │                  # anomaly scoring — importable from anywhere.
+│   │   ├── errors.py       # Shared FilePulseError base exception
+│   │   ├── ingestion.py     # CSV loading + schema inference
+│   │   ├── config.py        # Dataset project (column role) configuration
+│   │   └── profiler.py      # DuckDB-backed profiling
 │   └── ui/            # Streamlit pages and components. Thin layer
-│                      # that calls into `core` and renders results.
+│       ├── home.py          # that calls into `core` and renders results.
+│       └── upload.py         # Upload -> configure -> profile flow
 ├── tests/             # Pytest suite. Covers `core` primarily;
 │                      # UI code is validated manually / via smoke tests.
 ├── docs/
+│   ├── ARCHITECTURE.md # Core/ui split, data flow, why DuckDB.
 │   └── adr/           # Architecture Decision Records — one file per
 │                      # significant decision, numbered sequentially.
 ├── pyproject.toml     # Project metadata, dependencies, tool config.

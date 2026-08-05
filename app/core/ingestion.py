@@ -16,6 +16,8 @@ from typing import Union
 
 import pandas as pd
 
+from app.core.errors import FilePulseError
+
 # Anything that can supply CSV text: a path, or a file-like object (a plain
 # buffer, io.BytesIO/io.StringIO, or Streamlit's UploadedFile, which exposes
 # the same .read()/.seek() interface).
@@ -30,7 +32,7 @@ _BOOLEAN_VALUES = _TRUE_VALUES | _FALSE_VALUES
 _CANDIDATE_DELIMITERS = ",;\t|"
 
 
-class IngestionError(ValueError):
+class IngestionError(FilePulseError):
     """Raised when a file cannot be read, parsed, or validated as a CSV."""
 
 

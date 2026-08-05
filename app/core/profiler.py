@@ -145,15 +145,24 @@ def _build_column_profile_sql(columns: Sequence[str]) -> str:
     return "SELECT " + ",\n       ".join(parts) + "\nFROM dataset"
 
 
+def _execute_and_map(con: duckdb.DuckDBPyConnection, sql: str) -> dict[str, object]:
+    """Run a single-row aggregate query and return {column_alias: value}.
+
+    Shared by both wide-aggregation query runners below, since they each
+    otherwise repeated the same fetch-and-zip-with-column-names logic.
+    """
+    cursor = con.execute(sql)
+    row = cursor.fetchone()
+    return dict(zip((d[0] for d in cursor.description), row, strict=True))
+
+
 def _run_column_profile_query(
     con: duckdb.DuckDBPyConnection,
     sql: str,
     columns: Sequence[str],
     row_count: int,
 ) -> list[ColumnProfile]:
-    cursor = con.execute(sql)
-    row = cursor.fetchone()
-    values = dict(zip((d[0] for d in cursor.description), row, strict=True))
+    values = _execute_and_map(con, sql)
 
     profiles = []
     for col in columns:
@@ -194,9 +203,7 @@ def _run_metric_summary_query(
     sql: str,
     metric_columns: Sequence[str],
 ) -> list[MetricSummary]:
-    cursor = con.execute(sql)
-    row = cursor.fetchone()
-    values = dict(zip((d[0] for d in cursor.description), row, strict=True))
+    values = _execute_and_map(con, sql)
 
     return [
         MetricSummary(

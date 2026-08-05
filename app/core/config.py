@@ -19,8 +19,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from app.core.errors import FilePulseError
 
-class ConfigError(ValueError):
+
+class ConfigError(FilePulseError):
     """Raised when a dataset project configuration is invalid."""
 
 
@@ -90,7 +92,12 @@ class DatasetProject:
         return cls.from_dict(data)
 
 
-def validate_columns_exist(
+def _missing_columns(candidates: Sequence[str], available: set[str]) -> list[str]:
+    """Return the subset of `candidates` not present in `available`."""
+    return [c for c in candidates if c not in available]
+
+
+def _validate_columns_exist(
     *,
     primary_key: str,
     date_column: str,
@@ -98,27 +105,30 @@ def validate_columns_exist(
     metric_columns: Sequence[str],
     available_columns: Sequence[str],
 ) -> None:
-    """Raise ConfigError if any selected column is missing from `available_columns`."""
+    """Raise ConfigError if any selected column is missing from `available_columns`.
+
+    Internal primitive shared by `create_dataset_project()` (validating a
+    fresh selection) and `validate_against_schema()` (re-validating an
+    existing DatasetProject, e.g. one loaded from JSON, against a
+    possibly-different file's columns).
+    """
     available = set(available_columns)
     missing: dict[str, list[str]] = {}
 
-    if primary_key not in available:
-        missing["primary_key"] = [primary_key]
-    if date_column not in available:
-        missing["date_column"] = [date_column]
-
-    bad_dimensions = [c for c in dimension_columns if c not in available]
-    if bad_dimensions:
-        missing["dimension_columns"] = bad_dimensions
-
-    bad_metrics = [c for c in metric_columns if c not in available]
-    if bad_metrics:
-        missing["metric_columns"] = bad_metrics
+    for field_name, candidates in (
+        ("primary_key", [primary_key]),
+        ("date_column", [date_column]),
+        ("dimension_columns", dimension_columns),
+        ("metric_columns", metric_columns),
+    ):
+        bad = _missing_columns(candidates, available)
+        if bad:
+            missing[field_name] = bad
 
     if missing:
         details = "; ".join(f"{field_name}: {cols}" for field_name, cols in missing.items())
         raise ConfigError(
-            "The following selected column(s) are not present in the uploaded " f"schema: {details}"
+            f"The following selected column(s) are not present in the uploaded schema: {details}"
         )
 
 
@@ -134,7 +144,7 @@ def create_dataset_project(
     """Build a DatasetProject, validating every selected column against the
     uploaded file's inferred schema (`available_columns`) first.
     """
-    validate_columns_exist(
+    _validate_columns_exist(
         primary_key=primary_key,
         date_column=date_column,
         dimension_columns=dimension_columns,
@@ -154,7 +164,7 @@ def validate_against_schema(project: DatasetProject, available_columns: Sequence
     """Re-validate an existing DatasetProject (e.g. one loaded from JSON)
     against a possibly-different uploaded file's schema.
     """
-    validate_columns_exist(
+    _validate_columns_exist(
         primary_key=project.primary_key,
         date_column=project.date_column,
         dimension_columns=project.dimension_columns,
