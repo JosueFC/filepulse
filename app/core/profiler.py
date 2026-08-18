@@ -20,6 +20,7 @@ import duckdb
 import pandas as pd
 
 from app.core.config import DatasetProject, validate_against_schema
+from app.core.sql_utils import execute_and_map, quote_ident
 
 
 @dataclass(frozen=True)
@@ -126,11 +127,6 @@ def profile_dataset(df: pd.DataFrame, project: DatasetProject) -> ProfileReport:
 # UI via ProfileReport.sql_statements.
 
 
-def _quote_ident(name: str) -> str:
-    """Quote a SQL identifier, escaping any embedded double quotes."""
-    return '"' + str(name).replace('"', '""') + '"'
-
-
 def _build_column_profile_sql(columns: Sequence[str]) -> str:
     """One wide aggregation query: null count and distinct count per column.
 
@@ -139,21 +135,10 @@ def _build_column_profile_sql(columns: Sequence[str]) -> str:
     """
     parts = []
     for col in columns:
-        ident = _quote_ident(col)
-        parts.append(f"COUNT(*) - COUNT({ident}) AS {_quote_ident(col + '__null_count')}")
-        parts.append(f"COUNT(DISTINCT {ident}) AS {_quote_ident(col + '__distinct_count')}")
+        ident = quote_ident(col)
+        parts.append(f"COUNT(*) - COUNT({ident}) AS {quote_ident(col + '__null_count')}")
+        parts.append(f"COUNT(DISTINCT {ident}) AS {quote_ident(col + '__distinct_count')}")
     return "SELECT " + ",\n       ".join(parts) + "\nFROM dataset"
-
-
-def _execute_and_map(con: duckdb.DuckDBPyConnection, sql: str) -> dict[str, object]:
-    """Run a single-row aggregate query and return {column_alias: value}.
-
-    Shared by both wide-aggregation query runners below, since they each
-    otherwise repeated the same fetch-and-zip-with-column-names logic.
-    """
-    cursor = con.execute(sql)
-    row = cursor.fetchone()
-    return dict(zip((d[0] for d in cursor.description), row, strict=True))
 
 
 def _run_column_profile_query(
@@ -162,7 +147,7 @@ def _run_column_profile_query(
     columns: Sequence[str],
     row_count: int,
 ) -> list[ColumnProfile]:
-    values = _execute_and_map(con, sql)
+    values = execute_and_map(con, sql)
 
     profiles = []
     for col in columns:
@@ -190,11 +175,11 @@ def _build_metric_summary_sql(metric_columns: Sequence[str]) -> str:
     """
     parts = []
     for col in metric_columns:
-        cast_expr = f"TRY_CAST({_quote_ident(col)} AS DOUBLE)"
-        parts.append(f"AVG({cast_expr}) AS {_quote_ident(col + '__mean')}")
-        parts.append(f"STDDEV_SAMP({cast_expr}) AS {_quote_ident(col + '__std')}")
-        parts.append(f"MIN({cast_expr}) AS {_quote_ident(col + '__min')}")
-        parts.append(f"MAX({cast_expr}) AS {_quote_ident(col + '__max')}")
+        cast_expr = f"TRY_CAST({quote_ident(col)} AS DOUBLE)"
+        parts.append(f"AVG({cast_expr}) AS {quote_ident(col + '__mean')}")
+        parts.append(f"STDDEV_SAMP({cast_expr}) AS {quote_ident(col + '__std')}")
+        parts.append(f"MIN({cast_expr}) AS {quote_ident(col + '__min')}")
+        parts.append(f"MAX({cast_expr}) AS {quote_ident(col + '__max')}")
     return "SELECT " + ",\n       ".join(parts) + "\nFROM dataset"
 
 
@@ -203,7 +188,7 @@ def _run_metric_summary_query(
     sql: str,
     metric_columns: Sequence[str],
 ) -> list[MetricSummary]:
-    values = _execute_and_map(con, sql)
+    values = execute_and_map(con, sql)
 
     return [
         MetricSummary(
@@ -227,7 +212,7 @@ def _build_duplicate_sql(primary_key: str) -> tuple[str, str]:
       BY key)) so every row keeps its own group's occurrence count, then
       filtered in an outer SELECT.
     """
-    ident = _quote_ident(primary_key)
+    ident = quote_ident(primary_key)
 
     group_sql = (
         "SELECT COUNT(*) FROM (\n"
@@ -255,7 +240,7 @@ def _build_date_summary_sql(date_column: str) -> str:
     count of non-null values that failed to cast as a date, using the
     standard SQL FILTER clause on the aggregate.
     """
-    ident = _quote_ident(date_column)
+    ident = quote_ident(date_column)
     return (
         "SELECT\n"
         f"    MIN(TRY_CAST({ident} AS DATE)) AS date_min,\n"
