@@ -169,8 +169,9 @@ focused on *shape*:
 Evaluation now exists: `app/core/rules/engine.py`'s `evaluate_rules(df, con,
 rules)` takes a DataFrame, a DuckDB connection, and a list of
 `RuleDefinition`s, and returns one `RuleResult` (status `pass` / `warning`
-/ `fail`, a human-readable message, and an offending row count where that
-concept applies) per rule. All eight rule types from the table above are
+/ `fail`, a human-readable explanation, and an offending row count where
+that concept applies — see "Update (Day 10)" below for the full, formalized
+shape) per rule. All eight rule types from the table above are
 implemented — four on Day 7 (`uniqueness`, `not_null`, `min_value`,
 `max_date_age`), the remaining four on Day 8 (`null_rate_threshold`,
 `column_presence`, `expected_data_type`, `row_count_range`).
@@ -225,6 +226,44 @@ pipeline shape uniform across all eight rule types.
 `null_rate_threshold` and `row_count_range` needed no accommodation beyond
 their own SQL-builder and interpreter functions — the same shape as the
 original four.
+
+## Update (Day 10): RuleResult formalized, moved to its own module
+
+`RuleResult` (and its `RuleStatus` enum) originally lived inside
+`engine.py`, right alongside the code that produces it. Day 10 split both
+out into `app/core/rules/result.py`, and added two fields:
+`observed_value` and `expected_value` — both pre-formatted strings (e.g.
+`"33.3%"`, `"2024-01-19 (942 day(s) old)"`, `"integer"`) representing what
+was actually found versus what the rule required. `offending_row_count`,
+`observed_value`, and `expected_value` are each `None` where a rule type
+doesn't have a meaningful value to report (a dataset-level check has no
+per-row count; a rule that failed because its column is entirely missing
+has nothing to observe).
+
+Two reasons for the module split:
+
+- **`RuleResult` is a data contract, not an engine implementation detail.**
+  The UI already consumes it directly; a future report exporter is
+  expected to as well (see the module's own docstring). Importing a shared
+  contract from a small, focused module — the same reasoning that put
+  `FilePulseError` in its own `errors.py` on Day 5 — is cleaner than
+  importing it from a module that also contains all the SQL-building and
+  dispatch logic that happens to produce it.
+- **One consistent shape everywhere results are produced.** Every
+  interpreter function in `engine.py` returns a `RuleResult` built the same
+  way; nothing outside `engine.py` constructs one. A quick audit
+  (`grep -rn "RuleResult("`) confirms the only call sites are `engine.py`'s
+  eight interpreters (plus the missing-column short-circuit) and
+  `result.py`'s own tests — the UI only ever reads fields off results it's
+  handed, never shapes its own.
+
+`min_value` gained its own dedicated interpreter as part of this
+(previously it reused the same `_interpret_offending_row_count` helper as
+`uniqueness`/`not_null`), because it's the one rule type where
+`observed_value` isn't just the offending count restated — it's the actual
+minimum value found in the column, which meant enriching its SQL query
+(`_build_min_value_sql`) to also compute `MIN()` alongside the existing
+offending-row count.
 
 ## Alternatives considered
 

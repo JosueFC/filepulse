@@ -2,7 +2,8 @@
 
 This is the "how" that app/core/rules/schema.py (Day 6, ADR-0002)
 deliberately left out: given a DataFrame, a DuckDB connection, and a list
-of RuleDefinitions, produce a Pass/Warning/Fail result per rule.
+of RuleDefinitions, produce a RuleResult per rule (see
+app/core/rules/result.py for that data model, formalized on Day 10).
 
 All eight rule types from ADR-0002 are implemented: uniqueness, not_null,
 min_value, max_date_age, null_rate_threshold, column_presence,
@@ -31,8 +32,6 @@ Pure Python + SQL — no Streamlit imports. See docs/adr/0001.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
-from enum import Enum
 from typing import Any
 
 import duckdb
@@ -40,33 +39,13 @@ import pandas as pd
 
 from app.core.errors import FilePulseError
 from app.core.ingestion import infer_column_type
+from app.core.rules.result import RuleResult, RuleStatus
 from app.core.rules.schema import RuleDefinition, RuleSeverity, RuleType
 from app.core.sql_utils import execute_and_map, quote_ident
 
 
 class RuleEngineError(FilePulseError):
     """Raised when a rule can't be evaluated at all (unsupported rule_type)."""
-
-
-class RuleStatus(str, Enum):
-    """The outcome of evaluating one rule against a dataset."""
-
-    PASS = "pass"
-    WARNING = "warning"
-    FAIL = "fail"
-
-
-@dataclass(frozen=True)
-class RuleResult:
-    """The outcome of evaluating one RuleDefinition against a dataset."""
-
-    rule_id: str
-    rule_type: RuleType
-    column_name: str | None
-    severity: RuleSeverity
-    status: RuleStatus
-    message: str
-    offending_row_count: int | None = None
 
 
 def evaluate_rules(
@@ -113,12 +92,14 @@ def _evaluate_single_rule(
     if rule.column_name is not None and rule.column_name not in columns:
         return RuleResult(
             rule_id=rule.rule_id,
+            status=_status_for_violation(rule.severity),
+            explanation=f"Column '{rule.column_name}' is not present in the dataset.",
+            offending_row_count=None,
+            observed_value="missing",
+            expected_value="present",
             rule_type=rule.rule_type,
             column_name=rule.column_name,
             severity=rule.severity,
-            status=_status_for_violation(rule.severity),
-            message=f"Column '{rule.column_name}' is not present in the dataset.",
-            offending_row_count=None,
         )
 
     sql = _SQL_BUILDERS[rule.rule_type](rule)
@@ -166,18 +147,111 @@ def _build_not_null_sql(rule: RuleDefinition) -> str:
     return f"SELECT COUNT(*) AS offending_row_count FROM dataset WHERE {ident} IS NULL"
 
 
+_SQL_BUILDERS: dict[RuleType, Callable[[RuleDefinition], str]] = {
+    RuleType.UNIQUENESS: _build_uniqueness_sql,
+    RuleType.NOT_NULL: _build_not_null_sql,
+}
+
+
+# --- Result interpreters ---------------------------------------------------
+#
+# Turn a query's raw result dict into a RuleResult. uniqueness and
+# not_null share the same "zero offending rows -> pass, otherwise a
+# violation, observed = the offending count, expected = zero" shape, so
+# they share one interpreter parameterized by a short rule-type-specific
+# description used in the explanation text. min_value looks superficially
+# similar (it's also a row-count check) but additionally reports the
+# actual minimum value found, so it gets its own interpreter rather than
+# reusing this one. max_date_age's shape is different again (an age, not
+# a row count) and gets its own too.
+
+
+def _uniqueness_description(rule: RuleDefinition) -> str:
+    return "duplicate value(s)"
+
+
+def _not_null_description(rule: RuleDefinition) -> str:
+    return "null value(s)"
+
+
+_ROW_COUNT_RULE_DESCRIPTIONS: dict[RuleType, Callable[[RuleDefinition], str]] = {
+    RuleType.UNIQUENESS: _uniqueness_description,
+    RuleType.NOT_NULL: _not_null_description,
+}
+
+
+def _interpret_offending_row_count(
+    rule: RuleDefinition, values: dict[str, Any], df: pd.DataFrame
+) -> RuleResult:
+    offending = int(values["offending_row_count"])
+    describe = _ROW_COUNT_RULE_DESCRIPTIONS[rule.rule_type]
+    description = describe(rule)
+
+    if offending == 0:
+        status = RuleStatus.PASS
+        explanation = f"Column '{rule.column_name}' has no {description}."
+    else:
+        status = _status_for_violation(rule.severity)
+        explanation = f"Column '{rule.column_name}' has {offending} row(s) with {description}."
+
+    return RuleResult(
+        rule_id=rule.rule_id,
+        status=status,
+        explanation=explanation,
+        offending_row_count=offending,
+        observed_value=str(offending),
+        expected_value="0",
+        rule_type=rule.rule_type,
+        column_name=rule.column_name,
+        severity=rule.severity,
+    )
+
+
 def _build_min_value_sql(rule: RuleDefinition) -> str:
-    """Rows below the minimum. TRY_CAST means non-numeric/null values are
-    simply excluded (NULL < x is NULL, not true) rather than counted as
-    violations — min_value only judges values that are actually present
-    and numeric; missing or wrong-typed data is a separate rule's job
-    (not_null / expected_data_type respectively).
+    """Rows below the minimum, plus the column's actual minimum value —
+    both in one aggregate query. TRY_CAST means non-numeric/null values
+    are simply excluded (NULL < x is NULL, not true, and MIN() skips
+    NULLs) rather than counted as violations — min_value only judges
+    values that are actually present and numeric; missing or wrong-typed
+    data is a separate rule's job (not_null / expected_data_type
+    respectively).
     """
     ident = quote_ident(rule.column_name)
     min_value = rule.parameters["min_value"]
+    cast_expr = f"TRY_CAST({ident} AS DOUBLE)"
     return (
-        "SELECT COUNT(*) AS offending_row_count FROM dataset\n"
-        f"WHERE TRY_CAST({ident} AS DOUBLE) < {min_value}"
+        "SELECT\n"
+        f"    COUNT(*) FILTER (WHERE {cast_expr} < {min_value}) AS offending_row_count,\n"
+        f"    MIN({cast_expr}) AS actual_min\n"
+        "FROM dataset"
+    )
+
+
+def _interpret_min_value(
+    rule: RuleDefinition, values: dict[str, Any], df: pd.DataFrame
+) -> RuleResult:
+    offending = int(values["offending_row_count"])
+    actual_min = values["actual_min"]
+    min_value = rule.parameters["min_value"]
+    description = f"value(s) below the minimum ({min_value})"
+
+    if offending == 0:
+        status = RuleStatus.PASS
+        explanation = f"Column '{rule.column_name}' has no {description}."
+    else:
+        status = _status_for_violation(rule.severity)
+        explanation = f"Column '{rule.column_name}' has {offending} row(s) with {description}."
+
+    return RuleResult(
+        rule_id=rule.rule_id,
+        status=status,
+        explanation=explanation,
+        offending_row_count=offending,
+        observed_value=str(actual_min) if actual_min is not None else None,
+        expected_value=f">= {min_value}",
+        rule_type=rule.rule_type,
+        column_name=rule.column_name,
+        severity=rule.severity,
     )
 
 
@@ -195,103 +269,47 @@ def _build_max_date_age_sql(rule: RuleDefinition) -> str:
     )
 
 
-_SQL_BUILDERS: dict[RuleType, Callable[[RuleDefinition], str]] = {
-    RuleType.UNIQUENESS: _build_uniqueness_sql,
-    RuleType.NOT_NULL: _build_not_null_sql,
-    RuleType.MIN_VALUE: _build_min_value_sql,
-    RuleType.MAX_DATE_AGE: _build_max_date_age_sql,
-}
-
-
-# --- Result interpreters ---------------------------------------------------
-#
-# Turn a query's raw result dict into a RuleResult. uniqueness, not_null,
-# and min_value all share the same "zero offending rows -> pass, otherwise
-# a violation" shape, so they share one interpreter parameterized by a
-# short rule-type-specific description used in the message. max_date_age's
-# shape is different (an age, not a row count) and gets its own.
-
-
-def _uniqueness_description(rule: RuleDefinition) -> str:
-    return "duplicate value(s)"
-
-
-def _not_null_description(rule: RuleDefinition) -> str:
-    return "null value(s)"
-
-
-def _min_value_description(rule: RuleDefinition) -> str:
-    return f"value(s) below the minimum ({rule.parameters['min_value']})"
-
-
-_ROW_COUNT_RULE_DESCRIPTIONS: dict[RuleType, Callable[[RuleDefinition], str]] = {
-    RuleType.UNIQUENESS: _uniqueness_description,
-    RuleType.NOT_NULL: _not_null_description,
-    RuleType.MIN_VALUE: _min_value_description,
-}
-
-
-def _interpret_offending_row_count(
-    rule: RuleDefinition, values: dict[str, Any], df: pd.DataFrame
-) -> RuleResult:
-    offending = int(values["offending_row_count"])
-    describe = _ROW_COUNT_RULE_DESCRIPTIONS[rule.rule_type]
-    description = describe(rule)
-
-    if offending == 0:
-        status = RuleStatus.PASS
-        message = f"Column '{rule.column_name}' has no {description}."
-    else:
-        status = _status_for_violation(rule.severity)
-        message = f"Column '{rule.column_name}' has {offending} row(s) with {description}."
-
-    return RuleResult(
-        rule_id=rule.rule_id,
-        rule_type=rule.rule_type,
-        column_name=rule.column_name,
-        severity=rule.severity,
-        status=status,
-        message=message,
-        offending_row_count=offending,
-    )
-
-
 def _interpret_max_date_age(
     rule: RuleDefinition, values: dict[str, Any], df: pd.DataFrame
 ) -> RuleResult:
     latest_date = values["latest_date"]
     max_age_days = rule.parameters["max_age_days"]
+    expected_value = f"<= {max_age_days} day(s) old"
 
     if latest_date is None:
         # No valid dates anywhere in the column - freshness can't be
         # confirmed, so this is treated as a violation, not a pass.
         return RuleResult(
             rule_id=rule.rule_id,
+            status=_status_for_violation(rule.severity),
+            explanation=f"Column '{rule.column_name}' has no valid dates to check.",
+            offending_row_count=None,
+            observed_value="no valid dates",
+            expected_value=expected_value,
             rule_type=rule.rule_type,
             column_name=rule.column_name,
             severity=rule.severity,
-            status=_status_for_violation(rule.severity),
-            message=f"Column '{rule.column_name}' has no valid dates to check.",
-            offending_row_count=None,
         )
 
     age_days = values["age_days"]
     passed = age_days <= max_age_days
     status = RuleStatus.PASS if passed else _status_for_violation(rule.severity)
     verdict = "within" if passed else "exceeding"
-    message = (
+    explanation = (
         f"Column '{rule.column_name}': latest date is {latest_date} "
         f"({age_days} day(s) old, {verdict} the {max_age_days}-day limit)."
     )
 
     return RuleResult(
         rule_id=rule.rule_id,
+        status=status,
+        explanation=explanation,
+        offending_row_count=None,  # not a row-level concept for this rule type
+        observed_value=f"{latest_date} ({age_days} day(s) old)",
+        expected_value=expected_value,
         rule_type=rule.rule_type,
         column_name=rule.column_name,
         severity=rule.severity,
-        status=status,
-        message=message,
-        offending_row_count=None,  # not a row-level concept for this rule type
     )
 
 
@@ -300,9 +318,16 @@ _RESULT_INTERPRETERS: dict[
 ] = {
     RuleType.UNIQUENESS: _interpret_offending_row_count,
     RuleType.NOT_NULL: _interpret_offending_row_count,
-    RuleType.MIN_VALUE: _interpret_offending_row_count,
+    RuleType.MIN_VALUE: _interpret_min_value,
     RuleType.MAX_DATE_AGE: _interpret_max_date_age,
 }
+
+_SQL_BUILDERS.update(
+    {
+        RuleType.MIN_VALUE: _build_min_value_sql,
+        RuleType.MAX_DATE_AGE: _build_max_date_age_sql,
+    }
+)
 
 
 # --- The remaining four rule types (Day 8) --------------------------------
@@ -364,19 +389,21 @@ def _interpret_null_rate_threshold(
     passed = null_rate <= max_null_rate
     status = RuleStatus.PASS if passed else _status_for_violation(rule.severity)
     verdict = "within" if passed else "exceeding"
-    message = (
+    explanation = (
         f"Column '{rule.column_name}': null rate is {null_rate:.1%} "
         f"({null_count}/{total_rows} rows), {verdict} the {max_null_rate:.1%} limit."
     )
 
     return RuleResult(
         rule_id=rule.rule_id,
+        status=status,
+        explanation=explanation,
+        offending_row_count=null_count,
+        observed_value=f"{null_rate:.1%}",
+        expected_value=f"<= {max_null_rate:.1%}",
         rule_type=rule.rule_type,
         column_name=rule.column_name,
         severity=rule.severity,
-        status=status,
-        message=message,
-        offending_row_count=null_count,
     )
 
 
@@ -388,12 +415,14 @@ def _interpret_column_presence(
     # before the (trivial) SQL for this rule type is even built.
     return RuleResult(
         rule_id=rule.rule_id,
+        status=RuleStatus.PASS,
+        explanation=f"Column '{rule.column_name}' is present.",
+        offending_row_count=None,
+        observed_value="present",
+        expected_value="present",
         rule_type=rule.rule_type,
         column_name=rule.column_name,
         severity=rule.severity,
-        status=RuleStatus.PASS,
-        message=f"Column '{rule.column_name}' is present.",
-        offending_row_count=None,
     )
 
 
@@ -408,7 +437,7 @@ def _interpret_expected_data_type(
 
     passed = actual_type == expected_type
     status = RuleStatus.PASS if passed else _status_for_violation(rule.severity)
-    message = (
+    explanation = (
         f"Column '{rule.column_name}': inferred type is {actual_type!r}, "
         f"matching the expected {expected_type!r}."
         if passed
@@ -420,13 +449,23 @@ def _interpret_expected_data_type(
 
     return RuleResult(
         rule_id=rule.rule_id,
+        status=status,
+        explanation=explanation,
+        offending_row_count=None,
+        observed_value=actual_type,
+        expected_value=expected_type,
         rule_type=rule.rule_type,
         column_name=rule.column_name,
         severity=rule.severity,
-        status=status,
-        message=message,
-        offending_row_count=None,
     )
+
+
+def _format_row_count_range(min_rows: int | float | None, max_rows: int | float | None) -> str:
+    if min_rows is not None and max_rows is not None:
+        return f"[{min_rows}, {max_rows}]"
+    if min_rows is not None:
+        return f">= {min_rows}"
+    return f"<= {max_rows}"
 
 
 def _interpret_row_count_range(
@@ -444,7 +483,7 @@ def _interpret_row_count_range(
 
     passed = not violations
     status = RuleStatus.PASS if passed else _status_for_violation(rule.severity)
-    message = (
+    explanation = (
         f"Row count is {row_count}, within the expected range."
         if passed
         else f"Row count is {row_count}, {' and '.join(violations)}."
@@ -452,12 +491,14 @@ def _interpret_row_count_range(
 
     return RuleResult(
         rule_id=rule.rule_id,
+        status=status,
+        explanation=explanation,
+        offending_row_count=None,  # a whole-dataset count, not a per-row concept
+        observed_value=str(row_count),
+        expected_value=_format_row_count_range(min_rows, max_rows),
         rule_type=rule.rule_type,
         column_name=None,
         severity=rule.severity,
-        status=status,
-        message=message,
-        offending_row_count=None,  # a whole-dataset count, not a per-row concept
     )
 
 

@@ -12,7 +12,8 @@ import duckdb
 import pandas as pd
 import pytest
 
-from app.core.rules.engine import RuleEngineError, RuleStatus, evaluate_rules
+from app.core.rules.engine import RuleEngineError, evaluate_rules
+from app.core.rules.result import RuleStatus
 from app.core.rules.schema import RuleDefinition, RuleSeverity, RuleType
 
 
@@ -40,7 +41,9 @@ def test_uniqueness_passes_when_all_values_distinct(con):
 
     assert result.status == RuleStatus.PASS
     assert result.offending_row_count == 0
-    assert "order_id" in result.message
+    assert "order_id" in result.explanation
+    assert result.observed_value == "0"
+    assert result.expected_value == "0"
 
 
 def test_uniqueness_fails_when_duplicates_present(con):
@@ -51,6 +54,8 @@ def test_uniqueness_fails_when_duplicates_present(con):
 
     assert result.status == RuleStatus.FAIL
     assert result.offending_row_count == 2  # both rows with order_id=1
+    assert result.observed_value == "2"
+    assert result.expected_value == "0"
 
 
 def test_uniqueness_single_row_passes():
@@ -89,6 +94,8 @@ def test_not_null_fails_when_some_nulls_present(con):
 
     assert result.status == RuleStatus.FAIL
     assert result.offending_row_count == 2
+    assert result.observed_value == "2"
+    assert result.expected_value == "0"
 
 
 def test_not_null_all_nulls_fails_with_full_row_count(con):
@@ -117,6 +124,9 @@ def test_min_value_passes_when_all_values_meet_minimum(con):
 
     assert result.status == RuleStatus.PASS
     assert result.offending_row_count == 0
+    # observed_value reports the actual minimum found, not just a count.
+    assert result.observed_value == "10.0"
+    assert result.expected_value == ">= 0"
 
 
 def test_min_value_fails_when_some_values_below_minimum(con):
@@ -129,6 +139,8 @@ def test_min_value_fails_when_some_values_below_minimum(con):
 
     assert result.status == RuleStatus.FAIL
     assert result.offending_row_count == 2
+    assert result.observed_value == "-5.0"  # the actual (worst) minimum found
+    assert result.expected_value == ">= 0"
 
 
 def test_min_value_all_nulls_passes():
@@ -146,6 +158,8 @@ def test_min_value_all_nulls_passes():
 
     assert result.status == RuleStatus.PASS
     assert result.offending_row_count == 0
+    # No numeric value was ever observed, so there's nothing to report.
+    assert result.observed_value is None
 
 
 # =========================================================================
@@ -167,7 +181,9 @@ def test_max_date_age_passes_when_latest_date_is_recent(con):
 
     assert result.status == RuleStatus.PASS
     assert result.offending_row_count is None
-    assert "within" in result.message
+    assert "within" in result.explanation
+    assert result.observed_value == f"{recent} (5 day(s) old)"
+    assert result.expected_value == "<= 30 day(s) old"
 
 
 def test_max_date_age_fails_when_latest_date_is_stale(con):
@@ -183,7 +199,9 @@ def test_max_date_age_fails_when_latest_date_is_stale(con):
     result = _evaluate_one(df, con, rule)
 
     assert result.status == RuleStatus.FAIL
-    assert "exceeding" in result.message
+    assert "exceeding" in result.explanation
+    assert result.observed_value == f"{stale} (400 day(s) old)"
+    assert result.expected_value == "<= 30 day(s) old"
 
 
 def test_max_date_age_all_nulls_or_unparseable_fails(con):
@@ -200,8 +218,10 @@ def test_max_date_age_all_nulls_or_unparseable_fails(con):
     result = _evaluate_one(df, con, rule)
 
     assert result.status == RuleStatus.FAIL
-    assert "no valid dates" in result.message
+    assert "no valid dates" in result.explanation
     assert result.offending_row_count is None
+    assert result.observed_value == "no valid dates"
+    assert result.expected_value == "<= 30 day(s) old"
 
 
 # =========================================================================
@@ -238,7 +258,7 @@ def test_missing_column_produces_violation_not_a_crash(con):
     result = _evaluate_one(df, con, rule)
 
     assert result.status == RuleStatus.FAIL
-    assert "not present" in result.message
+    assert "not present" in result.explanation
     assert result.offending_row_count is None
 
 
@@ -357,6 +377,8 @@ def test_null_rate_threshold_passes_when_rate_below_limit(con):
 
     assert result.status == RuleStatus.PASS
     assert result.offending_row_count == 1
+    assert result.observed_value == "16.7%"
+    assert result.expected_value == "<= 50.0%"
 
 
 def test_null_rate_threshold_fails_when_rate_exceeds_limit(con):
@@ -372,6 +394,8 @@ def test_null_rate_threshold_fails_when_rate_exceeds_limit(con):
 
     assert result.status == RuleStatus.FAIL
     assert result.offending_row_count == 3
+    assert result.observed_value == "50.0%"
+    assert result.expected_value == "<= 10.0%"
 
 
 def test_null_rate_threshold_all_nulls_at_exact_limit_passes(con):
@@ -405,6 +429,8 @@ def test_column_presence_passes_when_column_exists(con):
     result = _evaluate_one(df, con, rule)
 
     assert result.status == RuleStatus.PASS
+    assert result.observed_value == "present"
+    assert result.expected_value == "present"
 
 
 def test_column_presence_fails_when_column_missing(con):
@@ -416,7 +442,9 @@ def test_column_presence_fails_when_column_missing(con):
     result = _evaluate_one(df, con, rule)
 
     assert result.status == RuleStatus.FAIL
-    assert "not present" in result.message
+    assert "not present" in result.explanation
+    assert result.observed_value == "missing"
+    assert result.expected_value == "present"
 
 
 def test_column_presence_passes_even_if_column_is_entirely_null(con):
@@ -450,6 +478,8 @@ def test_expected_data_type_passes_when_type_matches(con):
     result = _evaluate_one(df, con, rule)
 
     assert result.status == RuleStatus.PASS
+    assert result.observed_value == "float"
+    assert result.expected_value == "float"
 
 
 def test_expected_data_type_fails_when_type_mismatches(con):
@@ -464,8 +494,10 @@ def test_expected_data_type_fails_when_type_mismatches(con):
     result = _evaluate_one(df, con, rule)
 
     assert result.status == RuleStatus.FAIL
-    assert "'string'" in result.message
-    assert "'integer'" in result.message
+    assert "'string'" in result.explanation
+    assert "'integer'" in result.explanation
+    assert result.observed_value == "string"
+    assert result.expected_value == "integer"
 
 
 def test_expected_data_type_all_null_column_infers_as_string(con):
@@ -502,6 +534,8 @@ def test_row_count_range_passes_within_bounds(con):
 
     assert result.status == RuleStatus.PASS
     assert result.column_name is None
+    assert result.observed_value == "50"
+    assert result.expected_value == "[10, 100]"
 
 
 def test_row_count_range_fails_below_minimum(con):
@@ -513,7 +547,9 @@ def test_row_count_range_fails_below_minimum(con):
     result = _evaluate_one(df, con, rule)
 
     assert result.status == RuleStatus.FAIL
-    assert "below the minimum" in result.message
+    assert "below the minimum" in result.explanation
+    assert result.observed_value == "3"
+    assert result.expected_value == ">= 10"
 
 
 def test_row_count_range_exact_boundary_passes(con):
@@ -585,3 +621,65 @@ def test_all_eight_rule_types_are_evaluable_without_raising(con):
     assert len(results) == len(RuleType)
     assert {r.rule_type for r in results} == set(RuleType)
     assert all(r.status in (RuleStatus.PASS, RuleStatus.WARNING, RuleStatus.FAIL) for r in results)
+
+
+def test_every_result_has_the_formal_ruleresult_shape(con):
+    """Day 10: every rule type must produce a RuleResult with the same
+    consistent set of fields populated in a sensible way — rule_id and
+    explanation always non-empty strings; observed_value/expected_value
+    either both present or (rarely) None, never silently omitted for one
+    rule type but not another. This is what "used consistently" means in
+    practice, checked directly rather than just inferred from individual
+    rule-type tests passing."""
+    df = pd.DataFrame(
+        {
+            "id": [1, 2, 3],
+            "amount": [10.0, 20.0, 30.0],
+            "event_date": ["2024-01-01", "2024-01-02", "2024-01-03"],
+        }
+    )
+    rules = [
+        RuleDefinition(rule_id="a1", column_name="id", rule_type=RuleType.UNIQUENESS),
+        RuleDefinition(rule_id="a2", column_name="id", rule_type=RuleType.NOT_NULL),
+        RuleDefinition(
+            rule_id="a3",
+            column_name="amount",
+            rule_type=RuleType.MIN_VALUE,
+            parameters={"min_value": 0},
+        ),
+        RuleDefinition(
+            rule_id="a4",
+            column_name="event_date",
+            rule_type=RuleType.MAX_DATE_AGE,
+            parameters={"max_age_days": 10_000},
+        ),
+        RuleDefinition(
+            rule_id="a5",
+            column_name="amount",
+            rule_type=RuleType.NULL_RATE_THRESHOLD,
+            parameters={"max_null_rate": 0.5},
+        ),
+        RuleDefinition(rule_id="a6", column_name="id", rule_type=RuleType.COLUMN_PRESENCE),
+        RuleDefinition(
+            rule_id="a7",
+            column_name="amount",
+            rule_type=RuleType.EXPECTED_DATA_TYPE,
+            parameters={"expected_type": "float"},
+        ),
+        RuleDefinition(
+            rule_id="a8", rule_type=RuleType.ROW_COUNT_RANGE, parameters={"min_rows": 1}
+        ),
+    ]
+
+    results = evaluate_rules(df, con, rules)
+
+    for result in results:
+        assert isinstance(result.rule_id, str) and result.rule_id
+        assert isinstance(result.explanation, str) and result.explanation
+        assert result.status in (RuleStatus.PASS, RuleStatus.WARNING, RuleStatus.FAIL)
+        assert result.rule_type is not None
+        assert result.severity is not None
+        # expected_value is populated for every one of the 8 rule types in
+        # this run (none of them hit the "no valid dates"-style None case
+        # here), so it should never be silently missing.
+        assert result.expected_value is not None

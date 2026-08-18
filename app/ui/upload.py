@@ -21,7 +21,8 @@ from app.core.config import (
 )
 from app.core.ingestion import IngestionError, load_csv, schema_to_dataframe
 from app.core.profiler import profile_dataset
-from app.core.rules.engine import RuleEngineError, RuleStatus, evaluate_rules
+from app.core.rules.engine import RuleEngineError, evaluate_rules
+from app.core.rules.result import RuleStatus
 from app.core.rules.schema import (
     EXPECTED_DATA_TYPES,
     RuleConfigError,
@@ -538,9 +539,12 @@ else:
                 st.subheader("Rule results")
                 for result in stored_results:
                     renderer = _STATUS_RENDERERS[result.status]
-                    suffix = (
-                        f" ({result.offending_row_count} offending row(s))"
-                        if result.offending_row_count is not None
-                        else ""
-                    )
-                    renderer(f"**{result.status.value.upper()}** — {result.message}{suffix}")
+                    details = []
+                    if result.offending_row_count is not None:
+                        details.append(f"{result.offending_row_count} offending row(s)")
+                    if result.observed_value is not None and result.expected_value is not None:
+                        details.append(
+                            f"observed: {result.observed_value}, expected: {result.expected_value}"
+                        )
+                    suffix = f" ({'; '.join(details)})" if details else ""
+                    renderer(f"**{result.status.value.upper()}** — {result.explanation}{suffix}")
