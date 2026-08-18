@@ -90,7 +90,7 @@ def load_csv(
     df.columns = [str(c).strip() for c in df.columns]
 
     schema = [
-        ColumnSchema(name=column, inferred_type=_infer_column_type(df[column]))
+        ColumnSchema(name=column, inferred_type=infer_column_type(df[column]))
         for column in df.columns
     ]
 
@@ -141,7 +141,7 @@ def _sniff_delimiter(text: str) -> str:
         ) from exc
 
 
-def _infer_column_type(series: pd.Series) -> str:
+def infer_column_type(series: pd.Series) -> str:
     """Infer a single column's type: boolean, integer, float, date, or string.
 
     A column is only assigned a non-string type if *every* non-empty value
@@ -149,6 +149,10 @@ def _infer_column_type(series: pd.Series) -> str:
     numbers alongside free text, or a malformed date) falls back to
     "string" rather than raising — real-world CSVs are messy, and losing
     rows silently would be worse than a conservative type.
+
+    Public (not module-private) because app.core.rules.engine's
+    `expected_data_type` rule reuses this directly rather than
+    re-implementing the same inference rules in SQL.
     """
     non_null = series.dropna().astype(str).str.strip()
     non_null = non_null[non_null != ""]

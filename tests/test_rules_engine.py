@@ -209,12 +209,22 @@ def test_max_date_age_all_nulls_or_unparseable_fails(con):
 # =========================================================================
 
 
-def test_unsupported_rule_type_raises_clear_error(con):
-    """column_presence isn't one of the 4 implemented rule types yet."""
-    df = pd.DataFrame({"a": [1, 2, 3]})
-    rule = RuleDefinition(rule_id="r13", column_name="a", rule_type=RuleType.COLUMN_PRESENCE)
+def test_unsupported_rule_type_raises_clear_error(con, monkeypatch):
+    """All eight RuleType members are implemented as of Day 8, so there is
+    no real unsupported rule_type left to construct — pydantic's schema
+    validation wouldn't even allow one. Simulate a hypothetical future
+    (not-yet-implemented) rule type by removing one entry from the
+    registry, to confirm the engine still fails loudly rather than
+    silently skipping the rule or raising a raw KeyError.
+    """
+    import app.core.rules.engine as engine_module
 
-    with pytest.raises(RuleEngineError, match="column_presence"):
+    monkeypatch.delitem(engine_module._SQL_BUILDERS, RuleType.NOT_NULL)
+
+    df = pd.DataFrame({"a": [1, 2, 3]})
+    rule = RuleDefinition(rule_id="r13", column_name="a", rule_type=RuleType.NOT_NULL)
+
+    with pytest.raises(RuleEngineError, match="not_null"):
         evaluate_rules(df, con, [rule])
 
 
@@ -327,3 +337,251 @@ def test_evaluate_rules_reuses_connection_across_calls(con):
     df2 = pd.DataFrame({"a": [1, 2, 3]})
     second = _evaluate_one(df2, con, rule)
     assert second.status == RuleStatus.PASS
+
+
+# =========================================================================
+# null_rate_threshold
+# =========================================================================
+
+
+def test_null_rate_threshold_passes_when_rate_below_limit(con):
+    df = pd.DataFrame({"region": ["A", "B", "C", "D", "E", None]})  # 1/6 null
+    rule = RuleDefinition(
+        rule_id="n1",
+        column_name="region",
+        rule_type=RuleType.NULL_RATE_THRESHOLD,
+        parameters={"max_null_rate": 0.5},
+    )
+
+    result = _evaluate_one(df, con, rule)
+
+    assert result.status == RuleStatus.PASS
+    assert result.offending_row_count == 1
+
+
+def test_null_rate_threshold_fails_when_rate_exceeds_limit(con):
+    df = pd.DataFrame({"region": ["A", None, None, None, "E", "F"]})  # 3/6 null
+    rule = RuleDefinition(
+        rule_id="n2",
+        column_name="region",
+        rule_type=RuleType.NULL_RATE_THRESHOLD,
+        parameters={"max_null_rate": 0.1},
+    )
+
+    result = _evaluate_one(df, con, rule)
+
+    assert result.status == RuleStatus.FAIL
+    assert result.offending_row_count == 3
+
+
+def test_null_rate_threshold_all_nulls_at_exact_limit_passes(con):
+    """Edge case: null rate exactly equals the threshold (100% null, limit
+    100%) — the comparison is <=, so this is a boundary pass, not a fail."""
+    df = pd.DataFrame({"region": [None, None, None]})
+    rule = RuleDefinition(
+        rule_id="n3",
+        column_name="region",
+        rule_type=RuleType.NULL_RATE_THRESHOLD,
+        parameters={"max_null_rate": 1.0},
+    )
+
+    result = _evaluate_one(df, con, rule)
+
+    assert result.status == RuleStatus.PASS
+    assert result.offending_row_count == 3
+
+
+# =========================================================================
+# column_presence
+# =========================================================================
+
+
+def test_column_presence_passes_when_column_exists(con):
+    df = pd.DataFrame({"customer_id": [1, 2, 3]})
+    rule = RuleDefinition(
+        rule_id="p1", column_name="customer_id", rule_type=RuleType.COLUMN_PRESENCE
+    )
+
+    result = _evaluate_one(df, con, rule)
+
+    assert result.status == RuleStatus.PASS
+
+
+def test_column_presence_fails_when_column_missing(con):
+    df = pd.DataFrame({"customer_id": [1, 2, 3]})
+    rule = RuleDefinition(
+        rule_id="p2", column_name="customer_name", rule_type=RuleType.COLUMN_PRESENCE
+    )
+
+    result = _evaluate_one(df, con, rule)
+
+    assert result.status == RuleStatus.FAIL
+    assert "not present" in result.message
+
+
+def test_column_presence_passes_even_if_column_is_entirely_null(con):
+    """Edge case: column_presence only checks existence, not content — an
+    all-null column still counts as present. Contrast with not_null,
+    which would fail on the exact same data."""
+    df = pd.DataFrame({"customer_id": [None, None, None]})
+    rule = RuleDefinition(
+        rule_id="p3", column_name="customer_id", rule_type=RuleType.COLUMN_PRESENCE
+    )
+
+    result = _evaluate_one(df, con, rule)
+
+    assert result.status == RuleStatus.PASS
+
+
+# =========================================================================
+# expected_data_type
+# =========================================================================
+
+
+def test_expected_data_type_passes_when_type_matches(con):
+    df = pd.DataFrame({"revenue": [100.5, 200.0, 300.25]})
+    rule = RuleDefinition(
+        rule_id="t1",
+        column_name="revenue",
+        rule_type=RuleType.EXPECTED_DATA_TYPE,
+        parameters={"expected_type": "float"},
+    )
+
+    result = _evaluate_one(df, con, rule)
+
+    assert result.status == RuleStatus.PASS
+
+
+def test_expected_data_type_fails_when_type_mismatches(con):
+    df = pd.DataFrame({"revenue": ["not", "a", "number"]})
+    rule = RuleDefinition(
+        rule_id="t2",
+        column_name="revenue",
+        rule_type=RuleType.EXPECTED_DATA_TYPE,
+        parameters={"expected_type": "integer"},
+    )
+
+    result = _evaluate_one(df, con, rule)
+
+    assert result.status == RuleStatus.FAIL
+    assert "'string'" in result.message
+    assert "'integer'" in result.message
+
+
+def test_expected_data_type_all_null_column_infers_as_string(con):
+    """Edge case: an entirely empty/null column infers as 'string' (see
+    ingestion.infer_column_type's fallback rule) — confirms engine.py
+    reuses that exact behavior rather than a divergent local rule."""
+    df = pd.DataFrame({"notes": [None, None, None]})
+    rule = RuleDefinition(
+        rule_id="t3",
+        column_name="notes",
+        rule_type=RuleType.EXPECTED_DATA_TYPE,
+        parameters={"expected_type": "string"},
+    )
+
+    result = _evaluate_one(df, con, rule)
+
+    assert result.status == RuleStatus.PASS
+
+
+# =========================================================================
+# row_count_range
+# =========================================================================
+
+
+def test_row_count_range_passes_within_bounds(con):
+    df = pd.DataFrame({"a": range(50)})
+    rule = RuleDefinition(
+        rule_id="c1",
+        rule_type=RuleType.ROW_COUNT_RANGE,
+        parameters={"min_rows": 10, "max_rows": 100},
+    )
+
+    result = _evaluate_one(df, con, rule)
+
+    assert result.status == RuleStatus.PASS
+    assert result.column_name is None
+
+
+def test_row_count_range_fails_below_minimum(con):
+    df = pd.DataFrame({"a": range(3)})
+    rule = RuleDefinition(
+        rule_id="c2", rule_type=RuleType.ROW_COUNT_RANGE, parameters={"min_rows": 10}
+    )
+
+    result = _evaluate_one(df, con, rule)
+
+    assert result.status == RuleStatus.FAIL
+    assert "below the minimum" in result.message
+
+
+def test_row_count_range_exact_boundary_passes(con):
+    """Edge case: row count exactly equal to min_rows is inclusive, not a
+    violation."""
+    df = pd.DataFrame({"a": range(10)})
+    rule = RuleDefinition(
+        rule_id="c3", rule_type=RuleType.ROW_COUNT_RANGE, parameters={"min_rows": 10}
+    )
+
+    result = _evaluate_one(df, con, rule)
+
+    assert result.status == RuleStatus.PASS
+
+
+# =========================================================================
+# Registry completeness (all 8 rule types from ADR-0002 are supported)
+# =========================================================================
+
+
+def test_all_eight_rule_types_are_evaluable_without_raising(con):
+    """One minimal, valid rule per RuleType — confirms every rule type
+    ADR-0002 defines actually runs end-to-end through evaluate_rules
+    without hitting the "unsupported rule_type" guard, and that the
+    registry-based dispatch needed no special-casing to reach full
+    coverage."""
+    df = pd.DataFrame(
+        {
+            "id": [1, 2, 3],
+            "amount": [10.0, 20.0, 30.0],
+            "event_date": ["2024-01-01", "2024-01-02", "2024-01-03"],
+        }
+    )
+    rules = [
+        RuleDefinition(rule_id="a1", column_name="id", rule_type=RuleType.UNIQUENESS),
+        RuleDefinition(rule_id="a2", column_name="id", rule_type=RuleType.NOT_NULL),
+        RuleDefinition(
+            rule_id="a3",
+            column_name="amount",
+            rule_type=RuleType.MIN_VALUE,
+            parameters={"min_value": 0},
+        ),
+        RuleDefinition(
+            rule_id="a4",
+            column_name="event_date",
+            rule_type=RuleType.MAX_DATE_AGE,
+            parameters={"max_age_days": 10_000},
+        ),
+        RuleDefinition(
+            rule_id="a5",
+            column_name="amount",
+            rule_type=RuleType.NULL_RATE_THRESHOLD,
+            parameters={"max_null_rate": 0.5},
+        ),
+        RuleDefinition(rule_id="a6", column_name="id", rule_type=RuleType.COLUMN_PRESENCE),
+        RuleDefinition(
+            rule_id="a7",
+            column_name="amount",
+            rule_type=RuleType.EXPECTED_DATA_TYPE,
+            parameters={"expected_type": "float"},
+        ),
+        RuleDefinition(
+            rule_id="a8", rule_type=RuleType.ROW_COUNT_RANGE, parameters={"min_rows": 1}
+        ),
+    ]
+
+    results = evaluate_rules(df, con, rules)
+
+    assert len(results) == len(RuleType)
+    assert {r.rule_type for r in results} == set(RuleType)
+    assert all(r.status in (RuleStatus.PASS, RuleStatus.WARNING, RuleStatus.FAIL) for r in results)
