@@ -8,11 +8,14 @@ See docs/adr/0002-rule-schema-design.md for the full rationale.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import json
+from collections.abc import Callable, Sequence
 from enum import Enum
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from app.core.errors import FilePulseError
 
 # Kept in sync with app.core.ingestion.SUPPORTED_TYPES — the type labels a
 # column can be inferred as, and so the values an "expected_data_type" rule
@@ -195,3 +198,41 @@ class RuleDefinition(BaseModel):
         except ValueError as exc:
             raise ValueError(f"rule_type {self.rule_type.value!r}: {exc}") from exc
         return self
+
+
+class RuleConfigError(FilePulseError):
+    """Raised when a rule *configuration* (a JSON array of rules) can't even
+    be parsed — malformed JSON, or a top-level value that isn't a list.
+
+    A problem with one individual rule's shape (a missing parameter, an
+    unknown rule_type, ...) raises pydantic's ValidationError directly
+    instead, the same way constructing a single bad RuleDefinition already
+    does — this mirrors the "deliberate inconsistency" ADR-0002 already
+    documents: pydantic is the native validation error type for rule
+    *shape*, or RuleConfigError only for problems below that level.
+    """
+
+
+def rules_to_json(rules: Sequence[RuleDefinition], *, indent: int | None = 2) -> str:
+    """Serialize a list of rules to JSON.
+
+    This is the "active rule configuration" persistence mechanism: the
+    same JSON-export/import stand-in for real persistence that
+    app.core.config uses for DatasetProject (see its module docstring and
+    README's "Known Limitations") — there is still no database or
+    file-based rule store, just a downloadable/re-uploadable JSON blob.
+    """
+    return json.dumps([rule.model_dump(mode="json") for rule in rules], indent=indent)
+
+
+def rules_from_json(text: str) -> list[RuleDefinition]:
+    """Parse a list of rules from JSON produced by `rules_to_json()`."""
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise RuleConfigError(f"Could not parse rule configuration JSON: {exc}") from exc
+
+    if not isinstance(data, list):
+        raise RuleConfigError("Rule configuration JSON must be an array of rule objects.")
+
+    return [RuleDefinition.model_validate(item) for item in data]

@@ -8,7 +8,14 @@ clear error, for each of the eight rule types planned in ADR-0002.
 import pytest
 from pydantic import ValidationError
 
-from app.core.rules.schema import RuleDefinition, RuleSeverity, RuleType
+from app.core.rules.schema import (
+    RuleConfigError,
+    RuleDefinition,
+    RuleSeverity,
+    RuleType,
+    rules_from_json,
+    rules_to_json,
+)
 
 # --- Column-scoped rule types: valid cases -------------------------------
 
@@ -255,3 +262,55 @@ def test_rule_definition_is_frozen():
     rule = RuleDefinition(rule_id="r12", column_name="x", rule_type=RuleType.NOT_NULL)
     with pytest.raises(ValidationError):
         rule.rule_id = "changed"
+
+
+# --- Rule configuration (list-level) JSON round-trip -----------------------
+
+
+def test_rules_to_json_and_back_preserves_all_rules():
+    rules = [
+        RuleDefinition(rule_id="r1", column_name="order_id", rule_type=RuleType.UNIQUENESS),
+        RuleDefinition(
+            rule_id="r2",
+            rule_type=RuleType.ROW_COUNT_RANGE,
+            parameters={"min_rows": 1},
+            severity=RuleSeverity.WARNING,
+        ),
+        RuleDefinition(
+            rule_id="r3",
+            column_name="revenue",
+            rule_type=RuleType.MIN_VALUE,
+            parameters={"min_value": 0},
+        ),
+    ]
+
+    restored = rules_from_json(rules_to_json(rules))
+
+    assert restored == rules
+
+
+def test_rules_to_json_empty_list_round_trips():
+    restored = rules_from_json(rules_to_json([]))
+    assert restored == []
+
+
+def test_rules_from_json_malformed_json_raises_rule_config_error():
+    with pytest.raises(RuleConfigError, match="parse"):
+        rules_from_json("{not valid json")
+
+
+def test_rules_from_json_non_list_top_level_raises_rule_config_error():
+    with pytest.raises(RuleConfigError, match="array"):
+        rules_from_json('{"rule_id": "r1"}')
+
+
+def test_rules_from_json_invalid_rule_shape_raises_validation_error_not_wrapped():
+    """A malformed individual rule inside an otherwise-valid JSON array
+    should surface pydantic's ValidationError directly, not a
+    RuleConfigError — matching how a single bad RuleDefinition already
+    reports errors (see ADR-0002 on this being deliberate, not an
+    inconsistency introduced by accident)."""
+    bad_json = '[{"rule_id": "r1", "column_name": "price", "rule_type": "min_value"}]'
+
+    with pytest.raises(ValidationError, match="missing required parameter"):
+        rules_from_json(bad_json)
