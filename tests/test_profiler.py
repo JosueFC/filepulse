@@ -105,6 +105,26 @@ def test_all_columns_in_dataframe_are_profiled():
     assert profiled_names == {"order_id", "order_date", "region", "revenue", "units"}
 
 
+def test_column_profile_includes_inferred_type():
+    """ColumnProfile.inferred_type reuses ingestion.infer_column_type() —
+    added so a ProfileReport alone carries enough information for
+    schema-drift detection (Day 12) without a separate ColumnSchema list."""
+    report = profile_dataset(make_df(), make_project())
+    by_name = {c.name: c for c in report.columns}
+
+    assert by_name["order_id"].inferred_type == "integer"
+    assert by_name["region"].inferred_type == "string"
+    # revenue's values [100.0, 200.0, None, 400.0, 500.0, 600.0] are all
+    # whole numbers, so infer_column_type's rule correctly calls it
+    # "integer", not "float" — matching the exact behavior confirmed for
+    # this same rule in ingestion.py and reused (not reimplemented) here.
+    assert by_name["revenue"].inferred_type == "integer"
+    assert by_name["units"].inferred_type == "integer"
+    # order_date has one unparseable value ("bad-date"), so per
+    # infer_column_type's conservative rule it falls back to "string".
+    assert by_name["order_date"].inferred_type == "string"
+
+
 # --- Metric summaries (mean/std/min/max) --------------------------------
 
 

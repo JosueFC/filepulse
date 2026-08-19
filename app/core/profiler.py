@@ -20,17 +20,28 @@ import duckdb
 import pandas as pd
 
 from app.core.config import DatasetProject, validate_against_schema
+from app.core.ingestion import infer_column_type
 from app.core.sql_utils import execute_and_map, quote_ident
 
 
 @dataclass(frozen=True)
 class ColumnProfile:
-    """Null and distinct-value stats for a single column."""
+    """Null/distinct-value stats and inferred type for a single column.
+
+    `inferred_type` reuses `ingestion.infer_column_type()` rather than
+    re-running schema inference independently — the same reuse-not-
+    duplicate reasoning already applied for the `expected_data_type` rule
+    (see `rules/engine.py`). Added specifically so a `ProfileReport` alone
+    carries enough information for schema-drift detection (see
+    `app/core/drift/schema_drift.py`) without needing a separate
+    `ColumnSchema` list threaded through as well.
+    """
 
     name: str
     null_count: int
     null_rate: float
     distinct_count: int
+    inferred_type: str
 
 
 @dataclass(frozen=True)
@@ -83,7 +94,7 @@ def profile_dataset(df: pd.DataFrame, project: DatasetProject) -> ProfileReport:
 
         columns_sql = _build_column_profile_sql(df.columns)
         sql_statements["column_profiles"] = columns_sql
-        columns = _run_column_profile_query(con, columns_sql, df.columns, row_count)
+        columns = _run_column_profile_query(con, columns_sql, df.columns, row_count, df)
 
         if project.metric_columns:
             metrics_sql = _build_metric_summary_sql(project.metric_columns)
@@ -146,6 +157,7 @@ def _run_column_profile_query(
     sql: str,
     columns: Sequence[str],
     row_count: int,
+    df: pd.DataFrame,
 ) -> list[ColumnProfile]:
     values = execute_and_map(con, sql)
 
@@ -160,6 +172,7 @@ def _run_column_profile_query(
                 null_count=null_count,
                 null_rate=null_rate,
                 distinct_count=distinct_count,
+                inferred_type=infer_column_type(df[col]),
             )
         )
     return profiles
