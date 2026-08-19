@@ -6,15 +6,16 @@ A Streamlit app for exploring, profiling, and monitoring file-based datasets (CS
 
 Ad-hoc file exploration usually means spinning up a notebook, writing the same profiling boilerplate, and eyeballing outputs. FilePulse packages that workflow into a repeatable app you can share with less-technical collaborators, while keeping the underlying logic pure and testable so it can also be reused from scripts, notebooks, or scheduled jobs.
 
-## Current Status (`v0.1-profiler`)
+## Current Status (`v0.2-rules-engine`)
 
 What works today, end to end, in the Streamlit UI:
 
 - **Upload a CSV** and see its inferred column schema (`app/core/ingestion.py`).
 - **Configure a "dataset project"** — pick the primary key, date column, dimension columns, and metric columns from the uploaded file's columns, with validation against the actual schema (`app/core/config.py`). Export/import the configuration as JSON.
 - **Profile the dataset via DuckDB** — row/column counts, per-column null and distinct stats, mean/std/min/max for metric columns, primary-key duplicate counts, and date-column min/max, with the underlying SQL visible in the UI (`app/core/profiler.py`).
+- **Run configurable data quality rules** — all 8 rule types (uniqueness, not-null, min/max-style value checks, date freshness, null-rate thresholds, column presence, expected type, row count range) can be enabled, adjusted, and run against the file, rendering Pass/Warning/Fail results with an explanation and, where relevant, an offending row count and observed-vs-expected values (`app/core/rules/`). Rule configuration exports/imports as JSON, same pattern as the dataset config.
 
-Not yet built: drift detection, anomaly scoring, multi-file support, and any real persistence layer (configs are JSON-file round-trips today, not database-backed — see "Known Limitations" below). See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for how the pieces fit together and why DuckDB does the analytical work instead of pandas.
+Not yet built: a report exporter, drift detection, anomaly scoring, multi-file support, and any real persistence layer (configs are JSON-file round-trips today, not database-backed — see "Known Limitations" below). See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for how the pieces fit together, why DuckDB does the analytical work instead of pandas, and how the rules engine's registry pattern works. See [`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md) for a step-by-step guide to adding a new rule type.
 
 ## Setup
 
@@ -51,14 +52,18 @@ filepulse/
 │   │   ├── errors.py       # Shared FilePulseError base exception
 │   │   ├── ingestion.py     # CSV loading + schema inference
 │   │   ├── config.py        # Dataset project (column role) configuration
-│   │   └── profiler.py      # DuckDB-backed profiling
+│   │   ├── profiler.py      # DuckDB-backed profiling
+│   │   ├── sql_utils.py     # Shared SQL helpers
+│   │   └── rules/            # Data quality rules: schema, engine, results
 │   └── ui/            # Streamlit pages and components. Thin layer
 │       ├── home.py          # that calls into `core` and renders results.
-│       └── upload.py         # Upload -> configure -> profile flow
+│       └── upload.py         # Upload -> configure -> profile -> rules flow
 ├── tests/             # Pytest suite. Covers `core` primarily;
-│                      # UI code is validated manually / via smoke tests.
+│                      # UI code has its own AppTest-driven test file.
 ├── docs/
-│   ├── ARCHITECTURE.md # Core/ui split, data flow, why DuckDB.
+│   ├── ARCHITECTURE.md # Core/ui split, data flow, why DuckDB, rules engine.
+│   ├── CONTRIBUTING.md # How to add a new rule type, step by step.
+│   ├── manual-testing.md # Manual QA walkthrough of the whole app.
 │   └── adr/           # Architecture Decision Records — one file per
 │                      # significant decision, numbered sequentially.
 ├── pyproject.toml     # Project metadata, dependencies, tool config.
@@ -72,6 +77,7 @@ The `core` / `ui` split is the load-bearing architectural choice — see [ADR-00
 ## Known Limitations
 
 - **Dataset project configuration is not persisted.** `app/core/config.py` defines a `DatasetProject` (primary key, date column, dimension columns, metric columns) with JSON export/import (`to_json`/`from_json`, `save_config`/`load_config`). This is a stand-in for real, database-backed persistence — there is no storage layer yet. A configuration only survives between sessions if the user manually downloads the JSON from the UI and re-uploads it later. Re-importing a saved config against a different file re-validates every referenced column against that file's schema, so a stale or mismatched config fails with a clear error rather than silently applying.
+- **Rule configuration is not persisted either**, for the same reason. `app/core/rules/schema.py`'s `rules_to_json`/`rules_from_json` give the same JSON-download/re-upload round-trip for a whole rule configuration. No report exporter exists yet to turn a run's `RuleResult`s into a shareable artifact — results are only ever shown live in the UI.
 
 ## Development
 
@@ -79,6 +85,7 @@ The `core` / `ui` split is the load-bearing architectural choice — see [ADR-00
 - **Linting**: `ruff check --fix .`
 - **Tests**: `pytest` (with coverage: `pytest --cov=app`)
 - **All at once**: `pre-commit run --all-files`
+- **Adding a new rule type**: see [`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md) — a short, concrete walkthrough with a worked example.
 
 ## License
 

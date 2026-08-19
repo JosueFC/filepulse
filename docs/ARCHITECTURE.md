@@ -1,8 +1,9 @@
 # FilePulse Architecture
 
-This document describes how FilePulse is put together as of `v0.1-profiler`:
-the core/ui split, how data moves through the app from upload to profiling,
-and why DuckDB — not pandas — does the analytical work.
+This document describes how FilePulse is put together as of `v0.2-rules-engine`:
+the core/ui split, how data moves through the app from upload to profiling
+to rule evaluation, why DuckDB — not pandas — does the analytical work, and
+how the rules engine's registry pattern is structured.
 
 ## 1. The `core` / `ui` split
 
@@ -14,10 +15,15 @@ app/
 │   ├── errors.py       # Shared FilePulseError base exception
 │   ├── ingestion.py     # CSV loading + schema inference
 │   ├── config.py        # DatasetProject: column-role configuration
-│   └── profiler.py      # DuckDB-backed profiling
+│   ├── profiler.py      # DuckDB-backed profiling
+│   ├── sql_utils.py     # Shared SQL helpers (quote_ident, execute_and_map)
+│   └── rules/
+│       ├── schema.py     # RuleDefinition: the shape of a rule (ADR-0002)
+│       ├── engine.py      # evaluate_rules(): runs rules via DuckDB
+│       └── result.py      # RuleResult / RuleStatus: the shape of an outcome
 └── ui/       # Streamlit pages. Thin — calls into core, renders results.
     ├── home.py
-    └── upload.py         # Upload -> configure -> profile, in one page
+    └── upload.py         # Upload -> configure -> profile -> rules, one page
 ```
 
 `ui` depends on `core`; `core` never imports `streamlit`. This is enforced by
@@ -29,9 +35,10 @@ none of the `app.core` modules reference Streamlit at import time.
 
 - **Testability.** Every function in `core` is a plain Python function you
   can call from `pytest` with a DataFrame and some arguments — no Streamlit
-  runtime, no session state, no widget mocking. 39 of the 41 tests as of
-  this writing exercise `core` behavior directly; the remaining two are
-  top-level package smoke tests.
+  runtime, no session state, no widget mocking. The large majority of the
+  120 tests as of this writing exercise `core` behavior directly; a
+  handful are top-level package smoke tests and UI-level `AppTest` checks
+  (`tests/test_ui_upload.py`) that drive the Streamlit page itself.
 - **Reuse.** The same `load_csv()`, `create_dataset_project()`, and
   `profile_dataset()` functions that power the Streamlit page could equally
   be called from a notebook, a script, or (eventually) a scheduled job,
@@ -50,11 +57,13 @@ web of cross-imports. All three modules' errors (`IngestionError`,
 so calling code can catch broadly (`except FilePulseError`) or precisely
 (`except IngestionError`) depending on what it needs.
 
-## 2. Data flow: upload → config → profiler
+## 2. Data flow: upload → config → profiler → rules
 
 The Streamlit page (`app/ui/upload.py`) is a linear pipeline. Each stage
 only proceeds once the previous one has succeeded, and each stage is a thin
-wrapper around one `core` function:
+wrapper around one `core` function. The first three stages are covered
+here; the fourth (rules) gets its own section below (§4) since it has more
+moving parts worth explaining on their own.
 
 ```
  ┌──────────────┐     ┌───────────────────────┐     ┌────────────────────┐
@@ -151,7 +160,132 @@ agree with FilePulse's schema inference. `TRY_CAST` treats any value that
 doesn't fit as `NULL` rather than raising, consistent with how the rest of
 the profiler already treats missing data.
 
-## Where this stands at `v0.1-profiler`
+## 4. The rules engine: schema, evaluation, results
+
+Rules are FilePulse's data-quality layer: "this column must be unique,"
+"this date shouldn't be more than 30 days stale," and so on. They live in
+`app/core/rules/` as three modules, each with one job:
+
+```
+app/core/rules/
+├── schema.py    # What a rule IS (RuleDefinition) — shape only, no evaluation.
+├── engine.py     # How a rule is EVALUATED against a DataFrame.
+└── result.py      # What an evaluation OUTCOME looks like (RuleResult).
+```
+
+This mirrors the upload → config → profile split in miniature: a data
+shape, a pure-function evaluator, and a result shape, each independently
+testable. See [ADR-0002](adr/0002-rule-schema-design.md) for the full
+reasoning behind representing rules as data in the first place, and for
+two "Update" sections documenting how the design actually evolved as
+evaluation was built (Days 7–8) and as results were formalized (Day 10).
+
+### 4.1 RuleDefinition — the shape of a rule
+
+`schema.py` defines `RuleDefinition`, a pydantic model with `rule_id`,
+`column_name`, `rule_type` (an eight-member `RuleType` enum), `parameters`
+(a JSON-shaped dict whose valid keys depend on `rule_type`), and
+`severity`. Unlike `DatasetProject` (a plain dataclass), `RuleDefinition`
+uses pydantic — ADR-0002 explains why: rules are more likely to arrive as
+raw external JSON, and their parameter validation is more conditional
+("this rule type requires *these* keys") than a dataclass's `__post_init__`
+comfortably expresses.
+
+### 4.2 The registry pattern — the same idiom, four times over
+
+Every rule-type-specific piece of logic in this codebase is dispatched
+through a `dict[RuleType, some_function]` rather than an `if`/`elif` chain.
+This pattern appears four times, each slightly adapted to its layer:
+
+| Where | Registry | Maps `RuleType` to... |
+|---|---|---|
+| `schema.py` | `_PARAMETER_VALIDATORS` | a function checking `parameters` has the right shape |
+| `engine.py` | `_SQL_BUILDERS` | a function returning the SQL to evaluate the rule |
+| `engine.py` | `_RESULT_INTERPRETERS` | a function turning a SQL result into a `RuleResult` |
+| `upload.py` | `_RULE_PARAM_WIDGETS` | a function rendering that rule type's parameter widget(s) |
+
+The payoff: **adding a rule type never means editing existing rule types'
+code.** Each registry entry is self-contained; the dispatching code (the
+loop in `evaluate_rules`, the widget loop in `upload.py`) never branches on
+`rule_type` itself — it just looks up the right function and calls it. See
+[`docs/CONTRIBUTING.md`](CONTRIBUTING.md) for the concrete, step-by-step
+checklist this enables: adding rule type #9 touches four small functions
+and four registry entries, not the shape of any existing code.
+
+Two consequences worth calling out because they weren't obvious up front:
+
+- **Not every rule type needs real SQL.** `column_presence`'s entire job —
+  "does this column exist" — is already answered by a check that runs
+  before *any* rule-type-specific code, for every column-scoped rule
+  (`_evaluate_single_rule` in `engine.py`). `expected_data_type` needs the
+  DataFrame directly (it reuses `ingestion.infer_column_type()` rather than
+  re-implementing type inference in SQL) rather than a query result. Both
+  still register a trivial no-op query (`_build_noop_sql`) in
+  `_SQL_BUILDERS`, purely so the evaluation loop's shape — build SQL, run
+  it, interpret it — stays uniform across all eight rule types. The
+  alternative (some rule types skipping the SQL step) would mean a
+  conditional in the dispatch loop itself, exactly what this pattern exists
+  to avoid.
+- **The interpreter signature carries the source DataFrame,** not just the
+  SQL result — added specifically for `expected_data_type`'s reuse of
+  `infer_column_type()`. Every other interpreter simply ignores that third
+  argument. A registry can grow its function signature once, uniformly,
+  without becoming a special case anywhere.
+
+### 4.3 RuleResult — the shape of an outcome
+
+`result.py` defines `RuleResult`: `rule_id`, `status` (`pass` / `warning` /
+`fail`), `explanation` (human-readable), and — added on Day 10 —
+`offending_row_count`, `observed_value`, and `expected_value`.
+`observed_value`/`expected_value` are always pre-formatted strings
+(`"33.3%"`, `"2024-01-19 (942 day(s) old)"`, `"integer"`), specifically so
+a consumer can display them without knowing each rule type's own
+formatting rules — the same reasoning that put SQL text on
+`ProfileReport.sql_statements` in §3: a formal, inspectable shape beats an
+opaque one. `RuleResult` lives in its own module rather than inside
+`engine.py` because it's a shared contract, not an engine implementation
+detail — the Streamlit UI already consumes it directly, and it's the
+shape a future report exporter is expected to consume too.
+
+Every rule violation's `status` is derived from the rule's configured
+`severity` via one function, `_status_for_violation()`: `error` severity
+produces `fail`; both `warning` and `info` produce `warning` (there's no
+separate "info" status in this three-value vocabulary). A satisfied rule
+is always `pass`, regardless of severity.
+
+### 4.4 End-to-end: from UI config to rendered result
+
+```
+ app/ui/upload.py                    app/core/rules/
+ ────────────────                    ───────────────
+ 8 expanders, one per RuleType  -->  RuleDefinition(...)   [schema.py]
+ (checkbox, column picker,           per enabled rule type
+ parameter widgets, severity)
+
+ "Run rules" clicked            -->  evaluate_rules(df, con, rules)
+                                      [engine.py]
+                                      -> list[RuleResult]
+
+ st.success/warning/error       <--  RuleResult.status/explanation/
+ per result, plus observed/          offending_row_count/observed_value/
+ expected when both present          expected_value          [result.py]
+```
+
+`evaluate_rules()` takes the DataFrame and a DuckDB connection as
+arguments rather than creating its own (unlike `profile_dataset()`, which
+manages its own connection internally) — the UI creates a short-lived
+connection per "Run rules" click, evaluates, and closes it, the same
+request/response shape as a single button click elsewhere on the page.
+
+Rule *configuration* — which rule types are enabled, with which parameters
+— persists through the same JSON-export/import stand-in pattern
+`DatasetProject` established in §2: `rules_to_json()`/`rules_from_json()`
+in `schema.py` round-trip a `list[RuleDefinition]` to/from JSON, downloaded
+and re-uploaded by the user exactly like a dataset config. There is still
+no database-backed persistence for rules, same as for dataset projects —
+see README's "Known Limitations."
+
+## Where this stands at `v0.2-rules-engine`
 
 - File upload with schema inference: done (`ingestion.py`, `ui/upload.py`).
 - Column-role configuration with JSON export/import: done (`config.py`).
@@ -159,6 +293,13 @@ the profiler already treats missing data.
   "Known Limitations."
 - DuckDB-backed profiling report: done (`profiler.py`), surfaced in the UI
   with visible SQL.
-- Not yet built: drift detection, anomaly scoring, and multi-file support —
-  all mentioned in the README's project description as future direction,
-  none implemented yet.
+- Rules engine, all eight rule types (`rules/schema.py`, `rules/engine.py`,
+  `rules/result.py`), wired into the UI with enable/disable, adjustable
+  thresholds, and Pass/Warning/Fail results — including a JSON
+  export/import round-trip for rule configuration, mirroring the dataset
+  config pattern. See §4 above and
+  [`docs/CONTRIBUTING.md`](CONTRIBUTING.md) for extending it.
+- Not yet built: a report exporter (mentioned as a future `RuleResult`
+  consumer in §4.3, not implemented), drift detection, anomaly scoring,
+  multi-file support, and any database-backed persistence layer — all
+  still stand-ins or future direction, not regressions.
