@@ -30,7 +30,7 @@ from scipy.stats import ks_2samp
 from app.core.errors import FilePulseError
 
 DEFAULT_ALPHA = 0.05
-DEFAULT_EFFECT_SIZE_THRESHOLD = 0.1
+DEFAULT_EFFECT_SIZE_THRESHOLD = 0.07  # was 0.1 until Day 17; see docs/validation-log.md
 
 
 class DistributionDriftError(FilePulseError):

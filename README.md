@@ -17,6 +17,8 @@ What works today, end to end, in the Streamlit UI:
 
 - **Compare to a baseline** — upload an earlier version of the file and run the whole drift suite in one call (schema, null-rate, row-volume, cardinality, and distribution drift, plus a segment breakdown of *where* a metric moved), shown as one report in the same Pass/Warning/Fail shape as rule results (`app/core/drift/`, `app/core/findings.py`).
 
+Drift defaults were tuned against seeded-problem and clean-control datasets; the evidence, expected-vs-actual results and known gaps are in [`docs/validation-log.md`](docs/validation-log.md).
+
 Not yet built: a report exporter, anomaly scoring, multi-file support, and any real persistence layer (configs are JSON-file round-trips today, not database-backed — see "Known Limitations" below). See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for how the pieces fit together, why DuckDB does the analytical work instead of pandas, and how the rules engine's registry pattern works. See [`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md) for a step-by-step guide to adding a new rule type.
 
 ## Setup
@@ -64,7 +66,8 @@ filepulse/
 │       ├── upload.py         # Upload -> configure -> profile -> rules flow
 │       ├── compare.py        # "Compare to baseline" drift section
 │       └── findings_view.py  # Shared Finding rendering
-├── tests/             # Pytest suite. Covers `core` primarily;
+├── scripts/           # Reproducible validation data + threshold study.
+├── tests/             # Pytest suite (tests/data = validation CSVs). Covers `core` primarily;
 │                      # UI code has its own AppTest-driven test file.
 ├── docs/
 │   ├── ARCHITECTURE.md # Core/ui split, data flow, why DuckDB, rules engine.

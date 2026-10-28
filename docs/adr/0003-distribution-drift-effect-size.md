@@ -163,3 +163,16 @@ prevent.
   standard deviation while still being meaningfully different in shape
   (e.g. a shift from unimodal to bimodal) — a full KS comparison catches
   that; comparing two numbers can't.
+
+## Day 17 update: default effect-size threshold lowered from 0.1 to 0.07
+
+Validation against realistic data (see `docs/validation-log.md`, section
+"Threshold decisions") showed `0.1` was too conservative: an across-the-board
+20% change in revenue produced a mean KS `D` of 0.099, so the guard
+suppressed it about half the time (52.5% detection over 200 simulated
+month pairs). Clean month-to-month pairs never exceeded `D` = 0.055, so
+`0.07` keeps false positives at 0.0% (n = 1,500 per side) while raising
+detection of that 20% shift to 98%. The original reasoning above (the guard
+exists to ignore statistically-significant-but-trivial differences at large
+n) still holds; only the number moved. At small n the p-value, not the guard,
+is the limiting factor (false positives stay at about alpha).
