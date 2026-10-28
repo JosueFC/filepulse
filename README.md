@@ -125,18 +125,24 @@ The report can be downloaded as a single **HTML file** (the "Download report (HT
 - [`docs/review-v0.3.md`](docs/review-v0.3.md) and [`docs/review-response-v0.3.md`](docs/review-response-v0.3.md): an independent review and what was done about each finding.
 - [`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md): adding a rule type, and how CI works.
 - [`docs/manual-testing.md`](docs/manual-testing.md): a click-through checklist.
+- [`docs/acceptance.md`](docs/acceptance.md): the five MVP acceptance criteria, the evidence for each, and deviations from the scope of work.
 - [`CHANGELOG.md`](CHANGELOG.md): what changed from v0.1 to v1.0.
 
 ## Roadmap
 
-Deliberately left for after the MVP (each is listed under Known Limitations as well):
+Deferred on purpose (the MVP scope was set in the project's statement of work):
 
-- **Persistence**: saved projects, baselines and run history (today everything lives in the session; configs are JSON files you download and re-upload).
-- **Scheduled and repeated runs**, so a new file is checked as it arrives instead of by hand.
-- **Per-segment drift detection**, to catch a shift confined to a small slice of the data.
-- **More inputs**: several files at once, and formats beyond CSV.
-- **Anomaly scoring** for single files with no baseline.
-- **Accounts and sharing**, for a hosted multi-user version.
+- **Accounts and authentication**, and persistent storage of datasets and run history across sessions.
+- **Snapshot history and trend charts** across more than two files.
+- **Scheduled or automated re-checks** (email or webhook triggers).
+- **Billing, subscriptions and usage limits.**
+- **Cloud storage integrations** (Google Drive, Shopify, QuickBooks and similar).
+- **Multivariate anomaly detection** (Isolation Forest) and change-point detection.
+- **Browser-side processing** (DuckDB-Wasm).
+- **Shareable report links** with access control.
+- **Mobile layout polish.**
+
+Found while building, not yet done: per-segment drift detection (a shift confined to a small slice is missed, see the validation log), and an optional date column so files without dates can skip the freshness rule.
 
 ## Development
 
