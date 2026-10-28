@@ -38,6 +38,23 @@ The rule is one-directional: `ui` depends on `core`, never the reverse. A ruff o
 - **The rule must be enforced.** It is tempting, mid-feature, to reach for `st.cache_data` inside a `core` function or to render a chart directly from a query builder. Reviewers must push back on this; otherwise the boundary erodes.
 - **Caching lives in `ui`.** Streamlit's caching decorators are UI-layer concerns and wrap `core` calls at the boundary. `core` functions must therefore be safe to call repeatedly (idempotent, no hidden global state) so that caching is a pure optimization.
 
+## Update (Day 18): how the boundary has held
+
+Through v0.3 the rule held as written, with two clarifications from
+practice:
+
+- **Enforcement is now mechanical, not only by review.** `tests/test_smoke.py`
+  asserts that the `app.core` modules import without Streamlit present, so a
+  stray `import streamlit` in `core` fails the suite. (An import-linter check
+  is still optional.)
+- **Shared presentation lives in `ui`, shared data shapes live in `core`.**
+  When rules and drift needed the same result shape, the *data* went to
+  `app/core/findings.py` and the *rendering* to `app/ui/findings_view.py`.
+  Neither side reaches across: `core` has no idea how a finding is drawn, and
+  `ui` computes nothing about it. The "services layer" in Alternatives
+  considered has still not been needed; `core` now has `rules/` and `drift/`
+  sub-packages, which has been enough structure.
+
 ## Alternatives considered
 
 - **Single-module scripts per page.** Simplest, matches most Streamlit tutorials. Rejected because it makes the analytical code untestable and non-reusable, which are core project goals.

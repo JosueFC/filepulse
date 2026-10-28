@@ -1,6 +1,6 @@
 # ADR-0003: Distribution drift — combining a statistical test with a practical effect-size threshold
 
-- **Status**: Accepted
+- **Status**: Accepted (default threshold amended Day 17: 0.1 -> 0.07, see the last section)
 - **Date**: 2026-08-19
 - **Deciders**: FilePulse maintainers
 
@@ -58,6 +58,12 @@ different scales; reusing `D` for both purposes keeps the result to one
 number that means the same thing regardless of `n`.
 
 ### Why `0.1` for the effect-size threshold
+
+> **Superseded number, intact reasoning.** The default is now `0.07` (see
+> "Day 17 update" at the end). The text below is the original Day 14
+> rationale and is kept as written: the *structure* (a practical floor on
+> top of the p-value) is unchanged; only the value, and the claim below
+> that every drift check shares one round number, no longer hold.
 
 There's no universally standard convention for interpreting KS `D` the way
 Cohen gives fixed bands for `d` (0.2/0.5/0.8 for small/medium/large), but

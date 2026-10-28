@@ -265,6 +265,20 @@ minimum value found in the column, which meant enriching its SQL query
 (`_build_min_value_sql`) to also compute `MIN()` alongside the existing
 offending-row count.
 
+## Update (Day 16): RuleResult now builds on a shared `Finding` base
+
+Drift detection (ADR-0003, `app/core/drift/`) needed the same kind of
+result — a verdict, an explanation, an observed-vs-expected pair — as rules
+already had. Rather than copy `RuleResult`, the common fields moved to
+`Finding` and `CheckStatus` in `app/core/findings.py`; `RuleResult` keeps
+its Day 10 contract (`rule_id`, `status`, `explanation`,
+`offending_row_count`, `observed_value`, `expected_value`, `rule_type`,
+`column_name`, `severity`) and simply subclasses `Finding`. `RuleStatus` in
+`result.py` is an alias of `CheckStatus`, so existing imports and comparisons
+are unchanged, and all `RuleResult` fields are keyword-only (every call site
+already used keywords). Nothing about rules-as-data, the registry dispatch,
+or severity-to-status mapping changed.
+
 ## Alternatives considered
 
 - **A typed pydantic model per rule type, combined via a discriminated

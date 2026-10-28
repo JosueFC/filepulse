@@ -1,9 +1,13 @@
 # FilePulse Architecture
 
-This document describes how FilePulse is put together as of `v0.2-rules-engine`:
-the core/ui split, how data moves through the app from upload to profiling
-to rule evaluation, why DuckDB — not pandas — does the analytical work, and
-how the rules engine's registry pattern is structured.
+This document describes how FilePulse is put together as of
+`v0.3-drift-detection`: the core/ui split, how data moves through the app
+from upload to profiling to rule evaluation to baseline comparison, why
+DuckDB — not pandas — does the analytical work, how the rules engine's
+registry pattern is structured, and how drift detection is built on top of
+the same pieces. It is the map of the whole analysis engine (profiler +
+rules + drift); the *why* behind individual decisions lives in the ADRs
+indexed in §6.
 
 ## 1. The `core` / `ui` split
 
@@ -17,13 +21,25 @@ app/
 │   ├── config.py        # DatasetProject: column-role configuration
 │   ├── profiler.py      # DuckDB-backed profiling
 │   ├── sql_utils.py     # Shared SQL helpers (quote_ident, execute_and_map)
-│   └── rules/
-│       ├── schema.py     # RuleDefinition: the shape of a rule (ADR-0002)
-│       ├── engine.py      # evaluate_rules(): runs rules via DuckDB
-│       └── result.py      # RuleResult / RuleStatus: the shape of an outcome
+│   ├── findings.py      # Finding / CheckStatus: the result shape shared by
+│   │                    #   rule results and drift findings (§5.1)
+│   ├── rules/
+│   │   ├── schema.py     # RuleDefinition: the shape of a rule (ADR-0002)
+│   │   ├── engine.py      # evaluate_rules(): runs rules via DuckDB
+│   │   └── result.py      # RuleResult: a Finding with rule-specific fields
+│   └── drift/
+│       ├── schema_drift.py        # added / removed columns, type changes
+│       ├── null_drift.py          # per-column null-rate movement
+│       ├── volume_drift.py        # row-count change
+│       ├── cardinality_drift.py   # new / disappeared dimension values
+│       ├── distribution_drift.py  # KS test + effect-size guard (ADR-0003)
+│       ├── segment_contribution.py# where a metric's change came from
+│       └── pipeline.py            # run_drift_checks(): the whole suite
 └── ui/       # Streamlit pages. Thin — calls into core, renders results.
     ├── home.py
-    └── upload.py         # Upload -> configure -> profile -> rules, one page
+    ├── upload.py         # Upload -> configure -> profile -> rules page
+    ├── compare.py        # "Compare to baseline" section of that page
+    └── findings_view.py  # Shared rendering of any Finding
 ```
 
 `ui` depends on `core`; `core` never imports `streamlit`. This is enforced by
@@ -31,12 +47,12 @@ convention and checked by a smoke test (`tests/test_smoke.py`) that asserts
 none of the `app.core` modules reference Streamlit at import time.
 
 **Why this matters** is covered in full in
-[ADR-0001](adr/0001-separate-core-from-ui.md); the short version:
+[ADR-0001](adr/0001-core-ui-separation.md); the short version:
 
 - **Testability.** Every function in `core` is a plain Python function you
   can call from `pytest` with a DataFrame and some arguments — no Streamlit
   runtime, no session state, no widget mocking. The large majority of the
-  120 tests as of this writing exercise `core` behavior directly; a
+  200-plus tests as of this writing exercise `core` behavior directly; a
   handful are top-level package smoke tests and UI-level `AppTest` checks
   (`tests/test_ui_upload.py`) that drive the Streamlit page itself.
 - **Reuse.** The same `load_csv()`, `create_dataset_project()`, and
@@ -57,13 +73,13 @@ web of cross-imports. All three modules' errors (`IngestionError`,
 so calling code can catch broadly (`except FilePulseError`) or precisely
 (`except IngestionError`) depending on what it needs.
 
-## 2. Data flow: upload → config → profiler → rules
+## 2. Data flow: upload → config → profiler → rules → drift
 
 The Streamlit page (`app/ui/upload.py`) is a linear pipeline. Each stage
 only proceeds once the previous one has succeeded, and each stage is a thin
 wrapper around one `core` function. The first three stages are covered
-here; the fourth (rules) gets its own section below (§4) since it has more
-moving parts worth explaining on their own.
+here; the fourth (rules) and fifth (drift) get their own sections (§4, §5)
+since they have more moving parts worth explaining on their own.
 
 ```
  ┌──────────────┐     ┌───────────────────────┐     ┌────────────────────┐
@@ -108,11 +124,13 @@ stats and — importantly — the exact SQL text used to compute them
 (`ProfileReport.sql_statements`), which the UI renders in an expander so the
 numbers are never a black box.
 
-Nothing in this pipeline is Streamlit-specific. `app/ui/upload.py` itself is
-under 200 lines of widget wiring: file uploaders, selectboxes, a couple of
+Nothing in this pipeline is Streamlit-specific. `app/ui/upload.py` is widget
+wiring only — file uploaders, selectboxes, the rule parameter widgets,
 `st.dataframe`/`st.metric` calls, and `try/except` blocks around each `core`
-call to turn `FilePulseError` subclasses into `st.error()` messages. All of
-the actual logic — and all of the test coverage — lives in `core`.
+call to turn `FilePulseError` subclasses into `st.error()` messages (it has
+grown to roughly 550 lines, almost all of it the eight rule-type widgets).
+All of the actual logic — and nearly all of the test coverage — lives in
+`core`.
 
 ## 3. Why DuckDB, not pure pandas
 
@@ -234,6 +252,10 @@ Two consequences worth calling out because they weren't obvious up front:
 
 ### 4.3 RuleResult — the shape of an outcome
 
+(Since Day 16 `RuleResult` is a subclass of the shared `Finding` base in
+`app/core/findings.py`, which it shares with drift — see §5.1. The fields
+described here are unchanged.)
+
 `result.py` defines `RuleResult`: `rule_id`, `status` (`pass` / `warning` /
 `fail`), `explanation` (human-readable), and — added on Day 10 —
 `offending_row_count`, `observed_value`, and `expected_value`.
@@ -285,49 +307,140 @@ and re-uploaded by the user exactly like a dataset config. There is still
 no database-backed persistence for rules, same as for dataset projects —
 see README's "Known Limitations."
 
-## 5. Drift detection: one pipeline, one result shape
+## 5. Drift detection: comparing a dataset to its baseline
 
-Day 12-15 added individual drift checks (`app/core/drift/`): schema, null
-rate, volume, cardinality, distribution (KS test with an effect-size
-guard, ADR-0003) and segment contribution. Day 16 puts them behind one call:
+Rules ask "does this dataset satisfy a stated expectation?". Drift asks a
+different question: "how is this dataset different from an earlier one?"
+Both are answered by the same machinery shape — pure `core` functions, DuckDB
+for the heavy lifting, a formal result type, a thin UI — so drift reuses §2's
+profiler and §4's conventions rather than inventing new ones.
 
-```python
-findings = run_drift_checks(baseline_df, current_df, project, DriftConfig())
+### 5.1 Data flow
+
+```
+ baseline CSV ─┐                            ┌─ schema_drift ──────┐
+               ├─ profile_dataset ──────────┼─ null_drift          │
+ current CSV  ─┘   (ProfileReport x2)       └─ volume_drift        │
+       │                                                           ├──> list[DriftFinding]
+       ├── cardinality_drift  (DuckDB: distinct values per dim)   │
+       ├── distribution_drift (KS test on each metric column)     │
+       └── segment_contribution (SUM per segment, baseline vs     │
+              current)  -- only for metrics that need explaining ─┘
 ```
 
-`app/core/drift/pipeline.py` profiles both datasets, runs the checks and
-returns a flat `list[DriftFinding]`.
+`pipeline.run_drift_checks(baseline_df, current_df, project, config)` is
+the single entry point. The checks fall into two families, and the split
+shows in their inputs:
 
-### 5.1 One result shape for rules *and* drift
+| Family | Checks | Compares | Why |
+|---|---|---|---|
+| Profile-based | schema, null-rate, volume | two `ProfileReport`s | the profiler already computed everything needed; the comparison is pure arithmetic with no data access |
+| Data-based | cardinality, distribution, segment contribution | the two DataFrames | they need values, not summaries (distinct sets, whole distributions, grouped sums) |
+
+Each check lives in its own module with its own small frozen result
+dataclass (`SchemaDriftResult`, `NullDriftResult`, ...), a `has_drift`
+property, and its own tests. The pipeline's only job is orchestration and
+translation of those per-check results into one shape.
+
+### 5.2 One result shape for rules *and* drift
 
 `app/core/findings.py` defines `CheckStatus` (pass / warning / fail) and a
 base dataclass `Finding` (status, explanation, observed/expected strings,
-column). `RuleResult` and `DriftFinding` subclass it and add only what is
-specific to them (`rule_id`/`offending_row_count`/`rule_type`/`severity`
-vs. `finding_id`/`drift_type`). `RuleStatus` remains as an alias of
-`CheckStatus`. The UI renders both through `app/ui/findings_view.py`, so
-there is a single place that decides what a verdict looks like.
+column). `RuleResult` (rules) and `DriftFinding` (drift) subclass it and add
+only what is specific to them — `rule_id`, `offending_row_count`,
+`rule_type`, `severity` versus `finding_id`, `drift_type`. `RuleStatus` is
+kept as an alias of `CheckStatus`. All fields are keyword-only so subclasses
+can add required fields freely.
 
-### 5.2 Pipeline conventions
+Because both kinds of result *are* `Finding`s, anything that displays or (in
+future) exports results accepts a `Finding`: `app/ui/findings_view.py`
+renders both rule results and drift findings, so one function decides what a
+verdict looks like and the two reports cannot drift apart visually.
 
-- Each check emits one finding per drifted item; a clean check emits one
-  PASS finding. A check that cannot apply (no dimensions / metrics
-  configured) emits nothing.
-- Severity policy: removed columns and type changes are FAIL; everything
-  else that drifted is WARNING.
-- Segment contribution explains a metric only when there is something to
-  explain: for metrics whose distribution drifted, or for every metric if
-  row volume drifted.
-- Columns the project names but a dataset lacks do not crash profiling
-  (`_profile_tolerantly`); they surface as schema findings.
+### 5.3 Conventions that make the checks consistent
 
-### 5.3 UI
+- **Thresholds are fractions (0.1 = 10%).** A value *exactly at* the
+  threshold is not flagged; only strictly exceeding it is. Changes are
+  judged in both directions (a drop and a rise are both drift). Null-rate
+  and volume use this; distribution uses a p-value plus an effect-size
+  floor (below).
+- **Comparison is over what is common.** A column present on only one side
+  is schema drift's business; null, cardinality and distribution checks
+  skip it rather than fail. The pipeline narrows the project to the columns
+  each dataset really has (`_profile_tolerantly`), so a missing primary key
+  or metric becomes a finding, not an exception.
+- **Output is deterministic.** Collections are sorted (columns, values,
+  segments) so results diff cleanly run to run.
+- **Findings, not silence.** Each check emits one finding per drifted item;
+  a check that found nothing emits a single PASS finding ("checked, clean").
+  A check that cannot apply (no dimension or metric columns configured)
+  emits nothing.
+- **Severity policy.** Removed columns and type changes are FAIL (they break
+  downstream consumers); every other drift is WARNING. There is no
+  per-check severity configuration yet.
+- **Statistical drift needs both gates.** Distribution drift is flagged only
+  when the KS p-value is below `alpha` (0.05) *and* the KS statistic exceeds
+  a practical effect-size floor (0.07). A p-value alone fires on trivially
+  small differences in large datasets; see ADR-0003 for the reasoning and
+  the Day 17 re-tuning.
 
-`app/ui/compare.py` adds the "Compare to baseline" section beneath the
-rule results: the loaded file is *current*, the user uploads the
-baseline, and the unified report is stored in `st.session_state`.
+### 5.4 Segment contribution: from "something moved" to "where"
 
-## Where this stands at `v0.2-rules-engine`
+`segment_contribution.analyze_segment_contribution` sums a metric per
+combination of dimension values in each dataset, joins the two sides (a
+segment missing from one side counts as 0), and expresses each segment's
+change as a share of the total change, so output reads "71% of the decline
+came from Store 14 / Furniture". The per-segment changes sum to exactly the total
+change, so the shares sum to 100% (tests verify this identity and the
+shares themselves against hand-calculated values). Where the total
+did not change, shares are defined as 0.0 rather than dividing by zero.
+
+The pipeline runs it only where it explains something: for each metric whose
+distribution drifted, and for every metric when row volume drifted.
+Segments are all combinations of the configured dimension columns, so
+dimensions that are functionally dependent (e.g. `region` fully determined
+by `store`) make labels longer without changing the numbers.
+
+### 5.5 Known gaps (from the Day 17 validation)
+
+`docs/validation-log.md` records a run against seeded problems with a clean
+control month. The suite found 6 of 7 seeded problems with no false
+positives on the control. The gap: a shift confined to one small segment
+(about 4.5% of rows) is within normal noise at the aggregate level — total
+revenue moves about 6% against natural month-to-month swings of 3% on
+average and 9% at worst — so neither distribution drift nor the
+volume-or-distribution trigger for segment contribution sees it. Closing it
+needs a per-segment comparison, which is not built; a regression test pins
+today's behaviour so closing the gap is a deliberate change.
+
+### 5.6 UI
+
+`app/ui/compare.py` adds the "Compare to baseline" section beneath the rule
+results: the file loaded on the page is *current*, the user uploads a
+baseline, and the unified findings are kept in `st.session_state` (cleared
+whenever the file or config changes, like rule results). Null-rate and volume
+thresholds are adjustable there; the statistical thresholds use the tuned
+defaults in `DriftConfig`.
+
+## 6. Decision records, and how they fit together
+
+| ADR | Decision | Where it shows up |
+|---|---|---|
+| [0001](adr/0001-core-ui-separation.md) | `core` is pure logic, `ui` is a thin Streamlit layer; dependency is one-way | everything — §1; also why drift and rules have no `st.` calls |
+| [0002](adr/0002-rule-schema-design.md) | Rules are data (validated pydantic `RuleDefinition`s), not code; the engine dispatches by registry; results are a formal `RuleResult` | §4; its Day 16 update records the move to the shared `Finding` base |
+| [0003](adr/0003-distribution-drift-effect-size.md) | Distribution drift = KS significance AND a practical effect-size floor, using `D` itself as the effect size | §5.3; its Day 17 update records the default moving 0.10 -> 0.07 |
+
+The ADRs agree with each other and with this document on the points that
+cross them: results are plain data shaped by a frozen dataclass; analytical
+code never imports Streamlit (0001, restated in 0002 and 0003); thresholds
+are fractions with strict-exceed semantics (0002's `null_rate_threshold`
+rule and the drift modules share the convention); and the same
+"small named function behind a registry/dispatch" idiom appears wherever
+there are several of something (§4.2). Where a later change touched an
+earlier ADR, the earlier ADR carries a dated "Update" section rather than
+being rewritten, so the history of a decision stays readable.
+
+## Where this stands at `v0.3-drift-detection`
 
 - File upload with schema inference: done (`ingestion.py`, `ui/upload.py`).
 - Column-role configuration with JSON export/import: done (`config.py`).
@@ -337,11 +450,16 @@ baseline, and the unified report is stored in `st.session_state`.
   with visible SQL.
 - Rules engine, all eight rule types (`rules/schema.py`, `rules/engine.py`,
   `rules/result.py`), wired into the UI with enable/disable, adjustable
-  thresholds, and Pass/Warning/Fail results — including a JSON
-  export/import round-trip for rule configuration, mirroring the dataset
-  config pattern. See §4 above and
+  thresholds, and Pass/Warning/Fail results, plus a JSON export/import
+  round-trip for rule configuration. See §4 and
   [`docs/CONTRIBUTING.md`](CONTRIBUTING.md) for extending it.
-- Not yet built: a report exporter (mentioned as a future `RuleResult`
-  consumer in §4.3, not implemented), drift detection, anomaly scoring,
-  multi-file support, and any database-backed persistence layer — all
-  still stand-ins or future direction, not regressions.
+- Drift detection: schema, null-rate, volume, cardinality, distribution and
+  segment contribution, runnable as one call and shown in a "Compare to
+  baseline" view in the same Pass/Warning/Fail shape as rule results
+  (§5). Defaults tuned and validated against seeded-problem and clean
+  datasets (`docs/validation-log.md`).
+- Not yet built: a report exporter (a future consumer of `Finding`s, not
+  implemented), per-segment drift detection (the §5.5 gap), anomaly
+  scoring, multi-file support, and any database-backed persistence layer —
+  baselines are re-uploaded each session. All are future direction, not
+  regressions.

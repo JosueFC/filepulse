@@ -6,7 +6,7 @@ A Streamlit app for exploring, profiling, and monitoring file-based datasets (CS
 
 Ad-hoc file exploration usually means spinning up a notebook, writing the same profiling boilerplate, and eyeballing outputs. FilePulse packages that workflow into a repeatable app you can share with less-technical collaborators, while keeping the underlying logic pure and testable so it can also be reused from scripts, notebooks, or scheduled jobs.
 
-## Current Status (`v0.2-rules-engine`)
+## Current Status (`v0.3-drift-detection`)
 
 What works today, end to end, in the Streamlit UI:
 
@@ -19,7 +19,7 @@ What works today, end to end, in the Streamlit UI:
 
 Drift defaults were tuned against seeded-problem and clean-control datasets; the evidence, expected-vs-actual results and known gaps are in [`docs/validation-log.md`](docs/validation-log.md).
 
-Not yet built: a report exporter, anomaly scoring, multi-file support, and any real persistence layer (configs are JSON-file round-trips today, not database-backed — see "Known Limitations" below). See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for how the pieces fit together, why DuckDB does the analytical work instead of pandas, and how the rules engine's registry pattern works. See [`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md) for a step-by-step guide to adding a new rule type.
+Not yet built: a report exporter, anomaly scoring, multi-file support, and any real persistence layer (configs are JSON-file round-trips today, not database-backed — see "Known Limitations" below). See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for how the pieces fit together, why DuckDB does the analytical work instead of pandas, and how the rules engine's registry pattern works and how drift detection is built. See [`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md) for a step-by-step guide to adding a new rule type.
 
 ## Setup
 
@@ -81,10 +81,12 @@ filepulse/
 └── README.md
 ```
 
-The `core` / `ui` split is the load-bearing architectural choice — see [ADR-0001](docs/adr/0001-separate-core-from-ui.md) for the reasoning.
+The `core` / `ui` split is the load-bearing architectural choice — see [ADR-0001](docs/adr/0001-core-ui-separation.md) for the reasoning.
 
 ## Known Limitations
 
+- **Baselines are not stored.** "Compare to baseline" needs the earlier file re-uploaded each session; there is no history of past runs or saved baselines (same stand-in situation as configs).
+- **Drift is blind to small, localized shifts.** A change confined to a small segment (a few percent of rows) is inside normal aggregate noise, so the distribution and volume checks do not see it; the Day 17 validation measured this (`docs/validation-log.md`, finding F4). Per-segment drift detection is future work.
 - **Dataset project configuration is not persisted.** `app/core/config.py` defines a `DatasetProject` (primary key, date column, dimension columns, metric columns) with JSON export/import (`to_json`/`from_json`, `save_config`/`load_config`). This is a stand-in for real, database-backed persistence — there is no storage layer yet. A configuration only survives between sessions if the user manually downloads the JSON from the UI and re-uploads it later. Re-importing a saved config against a different file re-validates every referenced column against that file's schema, so a stale or mismatched config fails with a clear error rather than silently applying.
 - **Rule configuration is not persisted either**, for the same reason. `app/core/rules/schema.py`'s `rules_to_json`/`rules_from_json` give the same JSON-download/re-upload round-trip for a whole rule configuration. No report exporter exists yet to turn a run's `RuleResult`s into a shareable artifact — results are only ever shown live in the UI.
 

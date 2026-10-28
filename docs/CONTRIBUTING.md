@@ -261,3 +261,27 @@ need architecture-doc changes.
 - [ ] Registry-completeness tests updated (now N rule types, not N-1)
 - [ ] ADR-0002's rule-type table has a new row
 - [ ] `pytest`, `ruff check .`, `black --check .` all clean
+
+## Adding a drift check
+
+Drift checks follow a smaller version of the same recipe (design in
+[ARCHITECTURE.md §5](ARCHITECTURE.md)):
+
+1. **Write the check as its own module** in `app/core/drift/` with a frozen
+   result dataclass, a `has_drift` property, and a function taking either two
+   `ProfileReport`s (if the profiler already has what you need) or the two
+   DataFrames. Raise a `FilePulseError` subclass for invalid inputs. Follow
+   the conventions in §5.3: thresholds are fractions, exactly-at-threshold is
+   not drift, only compare what both sides have, sort collections.
+2. **Test it on its own** with small hand-built inputs and hand-calculated
+   expected values, including the boundary and the "nothing changed" case.
+3. **Translate it in `pipeline.py`**: add a `DriftType`, a `_xxx_findings`
+   function that turns your result into `DriftFinding`s (one per drifted
+   item, one PASS if clean), and call it from `run_drift_checks`. Reuse the
+   shared `Finding` fields; do not invent a new result shape.
+4. **Add a pipeline test** in `tests/test_drift_pipeline.py`. The UI needs no
+   change: `findings_view.py` renders any `Finding`.
+5. **Validate it**: add a seeded problem it should catch (and make sure the
+   clean control month still produces no finding) in
+   `scripts/make_validation_data.py`, record expected-vs-actual in
+   `docs/validation-log.md`, and add a regression test.
