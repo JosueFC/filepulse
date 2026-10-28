@@ -1,0 +1,2 @@
+# Keeps the 'oldest supported versions' job installable: pandas 2.1 wheels need numpy 1.x.
+numpy<2

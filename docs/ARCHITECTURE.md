@@ -23,6 +23,9 @@ app/
 │   ├── sql_utils.py     # Shared SQL helpers (quote_ident, execute_and_map)
 │   ├── findings.py      # Finding / CheckStatus: the result shape shared by
 │   │                    #   rule results and drift findings (§5.1)
+│   ├── normalize.py     # canonical_text(): comparable text for any column
+│   ├── report.py        # build_report(): the unified Report (§5.7)
+│   ├── report_export.py # render_html(): the Report as one HTML file
 │   ├── rules/
 │   │   ├── schema.py     # RuleDefinition: the shape of a rule (ADR-0002)
 │   │   ├── engine.py      # evaluate_rules(): runs rules via DuckDB
@@ -36,15 +39,16 @@ app/
 │       ├── segment_contribution.py# where a metric's change came from
 │       └── pipeline.py            # run_drift_checks(): the whole suite
 └── ui/       # Streamlit pages. Thin — calls into core, renders results.
-    ├── home.py
     ├── upload.py         # Upload -> configure -> profile -> rules page
     ├── compare.py        # "Compare to baseline" section of that page
-    └── findings_view.py  # Shared rendering of any Finding
+    ├── report.py         # The combined report screen + HTML download
+    ├── run_state.py      # Fingerprints: keep a result only while it still matches
+    └── findings_view.py  # Shared rendering of any Finding, Markdown-escaped
 ```
 
 `ui` depends on `core`; `core` never imports `streamlit`. This is enforced by
-convention and checked by a smoke test (`tests/test_smoke.py`) that asserts
-none of the `app.core` modules reference Streamlit at import time.
+convention and checked by a test (`tests/test_smoke.py`) that parses every file under
+`app/core` and fails if any imports `streamlit`.
 
 **Why this matters** is covered in full in
 [ADR-0001](adr/0001-separate-core-from-ui.md); the short version:

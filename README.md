@@ -1,12 +1,14 @@
 # FilePulse
 
+[![CI](https://github.com/JosueFC/filepulse/actions/workflows/ci.yml/badge.svg)](https://github.com/JosueFC/filepulse/actions/workflows/ci.yml)
+
 A Streamlit app for exploring, profiling, and monitoring file-based datasets (CSV, Parquet, JSON, and anything DuckDB can read). FilePulse points at a folder or a set of files, uses DuckDB as its analytical engine, and gives you fast summaries, column-level statistics, drift detection, and simple anomaly scoring — all through a lightweight web UI.
 
 ## Why
 
 Ad-hoc file exploration usually means spinning up a notebook, writing the same profiling boilerplate, and eyeballing outputs. FilePulse packages that workflow into a repeatable app you can share with less-technical collaborators, while keeping the underlying logic pure and testable so it can also be reused from scripts, notebooks, or scheduled jobs.
 
-## Current Status (`v0.3-drift-detection`)
+## Current Status (`v0.4-reporting`)
 
 What works today, end to end, in the Streamlit UI:
 
@@ -17,9 +19,11 @@ What works today, end to end, in the Streamlit UI:
 
 - **Compare to a baseline** — upload an earlier version of the file and run the whole drift suite in one call (schema, null-rate, row-volume, cardinality, and distribution drift, plus a segment breakdown of *where* a metric moved), shown as one report in the same Pass/Warning/Fail shape as rule results (`app/core/drift/`, `app/core/findings.py`).
 
+- **One combined report** — a plain-language verdict, counts, problems first, and the technical detail collapsed, built from the profile, the rule results and the baseline comparison (`app/core/report.py`), downloadable as a single HTML file (`app/core/report_export.py`; see "Report export" below).
+
 Drift defaults were tuned against seeded-problem and clean-control datasets; the evidence, expected-vs-actual results and known gaps are in [`docs/validation-log.md`](docs/validation-log.md).
 
-Not yet built: a report exporter, anomaly scoring, multi-file support, and any real persistence layer (configs are JSON-file round-trips today, not database-backed — see "Known Limitations" below). See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for how the pieces fit together, why DuckDB does the analytical work instead of pandas, and how the rules engine's registry pattern works and how drift detection is built. See [`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md) for a step-by-step guide to adding a new rule type.
+Not yet built: anomaly scoring, multi-file support, and any real persistence layer (configs are JSON-file round-trips today, not database-backed — see "Known Limitations" below). See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for how the pieces fit together, why DuckDB does the analytical work instead of pandas, and how the rules engine's registry pattern works and how drift detection is built. See [`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md) for a step-by-step guide to adding a new rule type.
 
 ## Setup
 
@@ -27,7 +31,7 @@ Requires Python 3.10 or newer.
 
 ```bash
 # 1. Clone
-git clone https://github.com/your-org/filepulse.git
+git clone https://github.com/JosueFC/filepulse.git
 cd filepulse
 
 # 2. Create a virtual environment
@@ -41,10 +45,10 @@ pip install -e ".[dev]"
 pre-commit install
 
 # 5. Run the app
-streamlit run app/ui/home.py
+streamlit run app/ui/upload.py
 
-# 6. Run the tests
-pytest
+# 6. Run the tests (with a coverage report)
+pytest --cov
 ```
 
 ## Folder structure
@@ -59,13 +63,17 @@ filepulse/
 │   │   ├── profiler.py      # DuckDB-backed profiling
 │   │   ├── sql_utils.py     # Shared SQL helpers
 │   │   ├── findings.py      # Shared Finding base for rule + drift results
+│   │   ├── report.py        # Unified report: verdict, sections, wording
+│   │   ├── report_export.py # The report as one self-contained HTML file
 │   │   ├── drift/            # Drift checks + one-call pipeline (pipeline.py)
 │   │   └── rules/            # Data quality rules: schema, engine, results
 │   └── ui/            # Streamlit pages and components. Thin layer
-│       ├── home.py          # that calls into `core` and renders results.
 │       ├── upload.py         # Upload -> configure -> profile -> rules flow
 │       ├── compare.py        # "Compare to baseline" drift section
-│       └── findings_view.py  # Shared Finding rendering
+│       ├── report.py         # The combined report screen + HTML download
+│       ├── run_state.py      # Keeps a result only while its inputs are unchanged
+│       └── findings_view.py  # Shared Finding rendering (Markdown-escaped)
+├── .github/workflows/ # CI: pre-commit + tests (see docs/CONTRIBUTING.md)
 ├── scripts/           # Reproducible validation data + threshold study.
 ├── tests/             # Pytest suite (tests/data = validation CSVs). Covers `core` primarily;
 │                      # UI code has its own AppTest-driven test file.

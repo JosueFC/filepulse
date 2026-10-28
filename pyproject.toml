@@ -18,6 +18,7 @@ classifiers = [
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
 ]
 
 dependencies = [
@@ -25,7 +26,6 @@ dependencies = [
     "duckdb>=1.0",
     "pandas>=2.1",
     "scipy>=1.11",
-    "scikit-learn>=1.4",
     "pydantic>=2.6",
 ]
 
@@ -39,8 +39,8 @@ dev = [
 ]
 
 [project.urls]
-Repository = "https://github.com/your-org/filepulse"
-Issues = "https://github.com/your-org/filepulse/issues"
+Repository = "https://github.com/JosueFC/filepulse"
+Issues = "https://github.com/JosueFC/filepulse/issues"
 
 [tool.setuptools.packages.find]
 include = ["app*"]
@@ -94,8 +94,12 @@ markers = [
 
 [tool.coverage.run]
 source = ["app"]
-omit = ["app/ui/*"]  # UI code is exercised via manual/e2e testing
+branch = true
 
 [tool.coverage.report]
 show_missing = true
 skip_covered = false
+exclude_lines = [
+    "pragma: no cover",
+    "if __name__ == .__main__.:",
+]

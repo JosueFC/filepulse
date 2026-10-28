@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Pre-commit (ruff, black, hygiene)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pre-commit
+          key: pre-commit-${{ hashFiles('.pre-commit-config.yaml') }}
+      - run: pip install pre-commit
+      - run: pre-commit run --all-files --show-diff-on-failure
+
+  test:
+    name: Tests (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Newest everything, on Linux and on Windows (the author's machine).
+          - name: py3.13 / latest / ubuntu
+            os: ubuntu-latest
+            python: "3.13"
+            install: ""
+          - name: py3.13 / latest / windows
+            os: windows-latest
+            python: "3.13"
+            install: ""
+          # The oldest versions pyproject.toml claims to support. A dependency
+          # floor that is wrong (or a new feature used on an old library)
+          # fails here instead of on a user's machine.
+          - name: py3.10 / oldest deps / ubuntu
+            os: ubuntu-latest
+            python: "3.10"
+            install: "--resolution lowest-direct -c ci/constraints-min.txt"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip uv
+          uv pip install --system ${{ matrix.install }} -e ".[dev]"
+      - name: Show resolved versions
+        run: python -c "import streamlit, duckdb, pandas, scipy, pydantic, numpy; print('streamlit', streamlit.__version__, '| duckdb', duckdb.__version__, '| pandas', pandas.__version__, '| scipy', scipy.__version__, '| pydantic', pydantic.__version__, '| numpy', numpy.__version__)"
+      - name: Run tests with coverage
+        run: python -m pytest --cov --cov-report=term-missing --cov-fail-under=95

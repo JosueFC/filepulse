@@ -285,3 +285,12 @@ Drift checks follow a smaller version of the same recipe (design in
    clean control month still produces no finding) in
    `scripts/make_validation_data.py`, record expected-vs-actual in
    `docs/validation-log.md`, and add a regression test.
+
+## Continuous integration
+
+Every push to `main` and every pull request runs `.github/workflows/ci.yml`:
+
+- **Pre-commit** (ruff, black, whitespace/line-ending hygiene) over the whole repo.
+- **Tests with coverage** on three setups: Python 3.13 with the newest dependencies on Linux and on Windows, and Python 3.10 with the *oldest* versions `pyproject.toml` allows (`--resolution lowest-direct`, plus `ci/constraints-min.txt` for numpy). Coverage must stay at or above 95%.
+
+If the oldest-versions job fails, either the code uses something newer than a declared minimum (raise that minimum in `pyproject.toml`) or it should be changed to work on the older version. Reproduce locally with `uv pip install --resolution lowest-direct -c ci/constraints-min.txt -e ".[dev]"`.
