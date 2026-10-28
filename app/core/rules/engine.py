@@ -138,7 +138,8 @@ def _build_uniqueness_sql(rule: RuleDefinition) -> str:
         f"           COUNT(*) OVER (PARTITION BY {ident}) AS occurrence_count\n"
         "    FROM dataset\n"
         ")\n"
-        "SELECT COUNT(*) AS offending_row_count FROM value_counts WHERE occurrence_count > 1"
+        "SELECT COUNT(*) AS offending_row_count FROM value_counts\n"
+        "WHERE occurrence_count > 1 AND value IS NOT NULL"
     )
 
 
@@ -222,7 +223,9 @@ def _build_min_value_sql(rule: RuleDefinition) -> str:
     return (
         "SELECT\n"
         f"    COUNT(*) FILTER (WHERE {cast_expr} < {min_value}) AS offending_row_count,\n"
-        f"    MIN({cast_expr}) AS actual_min\n"
+        f"    MIN({cast_expr}) AS actual_min,\n"
+        f"    COUNT(*) FILTER (WHERE {ident} IS NOT NULL AND {cast_expr} IS NULL)"
+        " AS non_numeric_count\n"
         "FROM dataset"
     )
 
@@ -231,16 +234,23 @@ def _interpret_min_value(
     rule: RuleDefinition, values: dict[str, Any], df: pd.DataFrame
 ) -> RuleResult:
     offending = int(values["offending_row_count"])
+    non_numeric = int(values["non_numeric_count"])
     actual_min = values["actual_min"]
     min_value = rule.parameters["min_value"]
     description = f"value(s) below the minimum ({min_value})"
+    unreadable = f"{non_numeric} non-numeric value(s) that could not be checked"
 
-    if offending == 0:
+    if offending == 0 and non_numeric == 0:
         status = RuleStatus.PASS
         explanation = f"Column '{rule.column_name}' has no {description}."
     else:
         status = _status_for_violation(rule.severity)
-        explanation = f"Column '{rule.column_name}' has {offending} row(s) with {description}."
+        parts = []
+        if offending:
+            parts.append(f"{offending} row(s) with {description}")
+        if non_numeric:
+            parts.append(unreadable)
+        explanation = f"Column '{rule.column_name}' has {' and '.join(parts)}."
 
     return RuleResult(
         rule_id=rule.rule_id,
@@ -258,13 +268,21 @@ def _interpret_min_value(
 def _build_max_date_age_sql(rule: RuleDefinition) -> str:
     """Not a row-count query — max_date_age is a property of the column as
     a whole (its latest date), not any individual row. Returns the latest
-    parseable date and its age in days from today.
+    parseable date *that is not in the future* and its age in days from
+    today, plus how many rows are dated in the future: one typo'd
+    "2099-12-31" must not be able to make years-stale data look fresh
+    (review finding M-2).
     """
     ident = quote_ident(rule.column_name)
     return (
         "SELECT\n"
-        f"    MAX(TRY_CAST({ident} AS DATE)) AS latest_date,\n"
-        f"    DATE_DIFF('day', MAX(TRY_CAST({ident} AS DATE)), CURRENT_DATE) AS age_days\n"
+        f"    MAX(TRY_CAST({ident} AS DATE))\n"
+        f"        FILTER (WHERE TRY_CAST({ident} AS DATE) <= CURRENT_DATE) AS latest_date,\n"
+        "    DATE_DIFF('day',\n"
+        f"        MAX(TRY_CAST({ident} AS DATE))\n"
+        f"            FILTER (WHERE TRY_CAST({ident} AS DATE) <= CURRENT_DATE),\n"
+        "        CURRENT_DATE) AS age_days,\n"
+        f"    COUNT(*) FILTER (WHERE TRY_CAST({ident} AS DATE) > CURRENT_DATE) AS future_count\n"
         "FROM dataset"
     )
 
@@ -273,8 +291,12 @@ def _interpret_max_date_age(
     rule: RuleDefinition, values: dict[str, Any], df: pd.DataFrame
 ) -> RuleResult:
     latest_date = values["latest_date"]
+    future_count = int(values["future_count"])
     max_age_days = rule.parameters["max_age_days"]
     expected_value = f"<= {max_age_days} day(s) old"
+    future_note = (
+        f" {future_count} row(s) dated in the future were ignored." if future_count else ""
+    )
 
     if latest_date is None:
         # No valid dates anywhere in the column - freshness can't be
@@ -282,7 +304,7 @@ def _interpret_max_date_age(
         return RuleResult(
             rule_id=rule.rule_id,
             status=_status_for_violation(rule.severity),
-            explanation=f"Column '{rule.column_name}' has no valid dates to check.",
+            explanation=f"Column '{rule.column_name}' has no valid dates to check." + future_note,
             offending_row_count=None,
             observed_value="no valid dates",
             expected_value=expected_value,
@@ -297,7 +319,7 @@ def _interpret_max_date_age(
     verdict = "within" if passed else "exceeding"
     explanation = (
         f"Column '{rule.column_name}': latest date is {latest_date} "
-        f"({age_days} day(s) old, {verdict} the {max_age_days}-day limit)."
+        f"({age_days} day(s) old, {verdict} the {max_age_days}-day limit)." + future_note
     )
 
     return RuleResult(

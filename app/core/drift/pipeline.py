@@ -30,6 +30,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
 
+import duckdb
 from pandas import DataFrame
 
 from app.core.config import DatasetProject
@@ -46,7 +47,7 @@ from app.core.drift.distribution_drift import (
 )
 from app.core.drift.null_drift import DEFAULT_THRESHOLD as DEFAULT_NULL_THRESHOLD
 from app.core.drift.null_drift import NullDriftResult, detect_null_rate_drift
-from app.core.drift.schema_drift import SchemaDriftResult, detect_schema_drift
+from app.core.drift.schema_drift import SchemaDriftResult, TypeChange, detect_schema_drift
 from app.core.drift.segment_contribution import (
     SegmentContributionError,
     SegmentContributionResult,
@@ -54,6 +55,7 @@ from app.core.drift.segment_contribution import (
 )
 from app.core.drift.volume_drift import DEFAULT_THRESHOLD as DEFAULT_VOLUME_THRESHOLD
 from app.core.drift.volume_drift import VolumeDriftResult, detect_volume_drift
+from app.core.errors import FilePulseError
 from app.core.findings import CheckStatus, Finding
 from app.core.profiler import ProfileReport, profile_dataset
 
@@ -121,26 +123,72 @@ def run_drift_checks(
     )
 
     findings: list[DriftFinding] = []
-    findings += _schema_findings(schema, current_profile)
+    findings += _schema_findings(schema, baseline_profile, current_profile)
     findings += _null_findings(nulls)
     findings += _volume_findings(volume)
-    if dimensions:
-        cardinality = detect_cardinality_drift_from_dataframes(baseline_df, current_df, dimensions)
-        findings += _cardinality_findings(cardinality)
 
-    distribution_findings, drifted_metrics = _distribution_findings(
+    # The checks below read the data itself, so a surprise in the data (an
+    # unexpected type, an engine error) is possible. One failing check must
+    # not abort the whole suite: it becomes a WARNING saying what could not
+    # be checked (review finding H-4). The profile-based checks above only do
+    # arithmetic on already-validated profiles and are left to raise on bad
+    # thresholds, which is a caller error rather than a data problem.
+    if dimensions:
+        findings += _guarded(
+            DriftType.CARDINALITY,
+            "cardinality",
+            lambda: _cardinality_findings(
+                detect_cardinality_drift_from_dataframes(baseline_df, current_df, dimensions)
+            ),
+        )
+
+    distribution_findings, drifted_metrics = _guarded_distribution(
         baseline_df, current_df, metrics, config
     )
     findings += distribution_findings
 
     if dimensions:
         explain = list(metrics) if volume.has_drift else drifted_metrics
-        findings += _contribution_findings(baseline_df, current_df, explain, dimensions)
+        for metric in explain:
+            findings += _guarded(
+                DriftType.SEGMENT_CONTRIBUTION,
+                f"segment contribution for '{metric}'",
+                lambda metric=metric: _contribution_findings(
+                    baseline_df, current_df, [metric], dimensions
+                ),
+            )
 
     return findings
 
 
 # --- helpers ---------------------------------------------------------------
+
+
+_RECOVERABLE = (FilePulseError, duckdb.Error, ValueError, TypeError)
+
+
+def _guarded(drift_type: DriftType, label: str, run) -> list[DriftFinding]:
+    """Run one check; if it fails on this data, report that as a finding."""
+    try:
+        return run()
+    except _RECOVERABLE as exc:
+        return [_could_not_run(drift_type, label, exc)]
+
+
+def _could_not_run(drift_type: DriftType, label: str, exc: Exception) -> DriftFinding:
+    return DriftFinding(
+        finding_id=f"{drift_type.value}::error:{label}",
+        drift_type=drift_type,
+        status=CheckStatus.WARNING,
+        explanation=f"Could not run the {label} check: {exc}",
+    )
+
+
+def _guarded_distribution(baseline_df, current_df, metrics, config):
+    try:
+        return _distribution_findings(baseline_df, current_df, metrics, config)
+    except _RECOVERABLE as exc:
+        return [_could_not_run(DriftType.DISTRIBUTION, "distribution", exc)], []
 
 
 def _common(columns: Sequence[str], baseline_df: DataFrame, current_df: DataFrame) -> list[str]:
@@ -172,14 +220,39 @@ def _profile_tolerantly(df: DataFrame, project: DatasetProject) -> ProfileReport
 
 def _pass(drift_type: DriftType, explanation: str) -> DriftFinding:
     return DriftFinding(
-        finding_id=f"{drift_type.value}:ok",
+        finding_id=f"{drift_type.value}::pass",
         drift_type=drift_type,
         status=CheckStatus.PASS,
         explanation=explanation,
     )
 
 
-def _schema_findings(result: SchemaDriftResult, current: ProfileReport) -> list[DriftFinding]:
+_NUMERIC_TYPES = frozenset({"integer", "float"})
+
+
+def _type_change_status(
+    change: TypeChange, baseline: ProfileReport, current: ProfileReport
+) -> CheckStatus:
+    """FAIL only for a type change that can break something downstream.
+
+    The inferred type describes this file's *values*, not a contract, so two
+    common flips are benign (review finding M-8): integer <-> float (one
+    value gained cents), and a column that was entirely empty on either side
+    (its type could not really be known). Those are WARNINGs. Anything else,
+    such as a number turning into text, stays FAIL.
+    """
+    if {change.baseline_type, change.current_type} <= _NUMERIC_TYPES:
+        return CheckStatus.WARNING
+    for report in (baseline, current):
+        profile = next((c for c in report.columns if c.name == change.column_name), None)
+        if profile is not None and profile.null_rate >= 1.0:
+            return CheckStatus.WARNING
+    return CheckStatus.FAIL
+
+
+def _schema_findings(
+    result: SchemaDriftResult, baseline: ProfileReport, current: ProfileReport
+) -> list[DriftFinding]:
     if not result.has_drift:
         return [_pass(DriftType.SCHEMA, f"Schema unchanged ({current.column_count} columns).")]
     findings = [
@@ -210,7 +283,7 @@ def _schema_findings(result: SchemaDriftResult, current: ProfileReport) -> list[
         DriftFinding(
             finding_id=f"schema:type:{change.column_name}",
             drift_type=DriftType.SCHEMA,
-            status=CheckStatus.FAIL,
+            status=_type_change_status(change, baseline, current),
             explanation=(
                 f"Column '{change.column_name}' changed type from "
                 f"{change.baseline_type} to {change.current_type}."
@@ -265,6 +338,18 @@ def _volume_findings(result: VolumeDriftResult) -> list[DriftFinding]:
     ]
 
 
+_MAX_LISTED_VALUES = 10
+
+
+def _listed(values: tuple[str, ...]) -> str:
+    """At most the first few values, with a count of the rest: an ID-like
+    column used as a dimension would otherwise put thousands of values (tens
+    of thousands of characters) into one banner (review finding L-3)."""
+    shown = ", ".join(values[:_MAX_LISTED_VALUES])
+    hidden = len(values) - _MAX_LISTED_VALUES
+    return f"{shown} and {hidden} more" if hidden > 0 else shown
+
+
 def _cardinality_findings(result: CardinalityDriftResult) -> list[DriftFinding]:
     if not result.has_drift:
         return [_pass(DriftType.CARDINALITY, "Dimension columns have the same set of values.")]
@@ -272,9 +357,9 @@ def _cardinality_findings(result: CardinalityDriftResult) -> list[DriftFinding]:
     for c in result.changes:
         parts = []
         if c.new_values:
-            parts.append(f"new: {', '.join(c.new_values)}")
+            parts.append(f"new: {_listed(c.new_values)}")
         if c.disappeared_values:
-            parts.append(f"disappeared: {', '.join(c.disappeared_values)}")
+            parts.append(f"disappeared: {_listed(c.disappeared_values)}")
         findings.append(
             DriftFinding(
                 finding_id=f"cardinality:{c.column_name}",
@@ -366,34 +451,58 @@ def _contribution_findings(
         try:
             result = analyze_segment_contribution(baseline_df, current_df, metric, dimensions)
         except SegmentContributionError:
-            continue
-        if result.total_change != 0:
+            continue  # not a numeric metric; distribution drift reports that
+        if result.gross_movement > 0:
             findings.append(_contribution_finding(result))
     return findings
 
 
+def _segment_change_list(result: SegmentContributionResult, count: int = 2) -> str:
+    movers = sorted(result.segments, key=lambda s: -abs(s.change))[:count]
+    return ", ".join(f"{_segment_label(m.segment)} ({m.change:+,.2f})" for m in movers)
+
+
 def _contribution_finding(result: SegmentContributionResult) -> DriftFinding:
     top = result.top_segment
+    metric = result.metric_column
+
+    if result.is_redistribution:
+        # Net change is tiny next to the movement underneath it: quoting
+        # "X% of the change" would be meaningless, so describe the movement.
+        return DriftFinding(
+            finding_id=f"segment_contribution:{metric}",
+            drift_type=DriftType.SEGMENT_CONTRIBUTION,
+            status=CheckStatus.WARNING,
+            explanation=(
+                f"{metric} was redistributed between segments with almost no net change "
+                f"({result.total_change:+,.2f}); biggest movers: "
+                f"{_segment_change_list(result)}."
+            ),
+            observed_value=f"gross movement {result.gross_movement:,.2f}",
+            expected_value=f"total change {result.total_change:+,.2f}",
+            column_name=metric,
+        )
+
     direction = "increase" if result.total_change > 0 else "decline"
     pct = f"{abs(top.contribution_pct):.0%}"
     label = _segment_label(top.segment)
     if top.contribution_pct >= 0:
         explanation = (
-            f"{pct} of the {direction} in {result.metric_column} "
+            f"{pct} of the {direction} in {metric} "
             f"({result.total_baseline:,.2f} → {result.total_current:,.2f}) came from {label}."
         )
     else:
         # The biggest-moving segment went *against* the overall change.
         explanation = (
-            f"{label} moved against the overall {direction} in {result.metric_column} "
+            f"{label} moved against the overall {direction} in {metric} "
             f"({top.change:+,.2f}), offsetting {pct} of it."
         )
     return DriftFinding(
-        finding_id=f"segment_contribution:{result.metric_column}",
+        finding_id=f"segment_contribution:{metric}",
         drift_type=DriftType.SEGMENT_CONTRIBUTION,
         status=CheckStatus.WARNING,
         explanation=explanation,
         observed_value=f"{top.contribution_pct:+.1%} ({top.change:+,.2f})",
         expected_value=f"total change {result.total_change:+,.2f}",
-        column_name=result.metric_column,
+        column_name=metric,
     )

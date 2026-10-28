@@ -157,3 +157,11 @@ the rule config download button appears, and importing a saved rule
 config actually changes the widget state (not just shows a success
 message). This document exists for what those checks don't cover —
 visual/UX confirmation and anything requiring a real browser session.
+
+## Day 19 additions (review fixes)
+
+1. Run the rules, then change any rule's severity: the results must be replaced by an "out of date" notice until you click **Run rules** again.
+2. Run a comparison, then upload a different baseline or change a drift threshold: same "out of date" notice.
+3. Import a rule configuration, edit a value (e.g. the minimum), then touch another widget: your edit must stay.
+4. Import a rule file naming a column the CSV lacks: a warning names the column; nothing is silently re-pointed.
+5. Use a CSV whose region value is `**x** $y$ [a](b)`: the report shows it literally.

@@ -26,6 +26,7 @@ Pure Python + SQL — no Streamlit imports. See docs/adr/0001.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -33,7 +34,15 @@ import duckdb
 import pandas as pd
 
 from app.core.errors import FilePulseError
+from app.core.normalize import canonical_text
 from app.core.sql_utils import quote_ident
+
+# When the net change is smaller than this fraction of the gross movement
+# (the sum of every segment's absolute change), "X% of the change came from
+# segment Y" stops being meaningful: the denominator is a small difference of
+# large offsetting moves, so shares run to thousands of percent (review
+# finding H-3). Such a result is a *redistribution* between segments.
+REDISTRIBUTION_RATIO = 0.05
 
 
 class SegmentContributionError(FilePulseError):
@@ -57,7 +66,7 @@ class SegmentContribution:
     net total, offset by other segments moving the other way).
     """
 
-    segment: tuple[tuple[str, str], ...]
+    segment: tuple[tuple[str, str | None], ...]
     baseline_value: float
     current_value: float
     change: float
@@ -88,6 +97,15 @@ class SegmentContributionResult:
     total_current: float
     total_change: float
     segments: tuple[SegmentContribution, ...]
+    gross_movement: float = 0.0
+
+    @property
+    def is_redistribution(self) -> bool:
+        """True if segments moved a lot but nearly cancelled out, so shares
+        of the *net* change would be meaningless (see REDISTRIBUTION_RATIO)."""
+        return self.gross_movement > 0 and abs(self.total_change) < (
+            REDISTRIBUTION_RATIO * self.gross_movement
+        )
 
     @property
     def top_segment(self) -> SegmentContribution | None:
@@ -118,55 +136,91 @@ def analyze_segment_contribution(
             "At least one dimension column is required to break down a metric change."
         )
 
+    baseline_frame = _prepare(baseline_df, metric_column, dimension_columns)
+    current_frame = _prepare(current_df, metric_column, dimension_columns)
+
     con = duckdb.connect(database=":memory:")
     try:
-        con.register("baseline", baseline_df)
-        con.register("current", current_df)
-
-        metric_ident = quote_ident(metric_column)
-        total_baseline = float(
-            con.execute(f"SELECT COALESCE(SUM({metric_ident}), 0) FROM baseline").fetchone()[0]
-        )
-        total_current = float(
-            con.execute(f"SELECT COALESCE(SUM({metric_ident}), 0) FROM current").fetchone()[0]
-        )
-        total_change = total_current - total_baseline
+        con.register("baseline", baseline_frame)
+        con.register("current", current_frame)
 
         sql = _build_segment_contribution_sql(metric_column, dimension_columns)
         cursor = con.execute(sql)
         rows = cursor.fetchall()
         column_names = [d[0] for d in cursor.description]
-
-        segments = []
-        for row in rows:
-            row_dict = dict(zip(column_names, row, strict=True))
-            baseline_value = float(row_dict["baseline_sum"])
-            current_value = float(row_dict["current_sum"])
-            change = current_value - baseline_value
-            contribution_pct = (change / total_change) if total_change != 0 else 0.0
-            segment_key = tuple((dim, row_dict[dim]) for dim in dimension_columns)
-            segments.append(
-                SegmentContribution(
-                    segment=segment_key,
-                    baseline_value=baseline_value,
-                    current_value=current_value,
-                    change=change,
-                    contribution_pct=contribution_pct,
-                )
-            )
-
-        segments.sort(key=lambda s: abs(s.contribution_pct), reverse=True)
-
-        return SegmentContributionResult(
-            metric_column=metric_column,
-            dimension_columns=tuple(dimension_columns),
-            total_baseline=total_baseline,
-            total_current=total_current,
-            total_change=total_change,
-            segments=tuple(segments),
-        )
     finally:
         con.close()
+
+    raw = []
+    for row in rows:
+        row_dict = dict(zip(column_names, row, strict=True))
+        baseline_value = float(row_dict["baseline_sum"])
+        current_value = float(row_dict["current_sum"])
+        segment_key = tuple((dim, row_dict[dim]) for dim in dimension_columns)
+        raw.append((segment_key, baseline_value, current_value, current_value - baseline_value))
+
+    # Totals are built from the segments themselves, so "the segments add up
+    # to the total" holds by construction instead of depending on two
+    # separately computed SUMs agreeing to the last bit.
+    total_baseline = math.fsum(r[1] for r in raw)
+    total_current = math.fsum(r[2] for r in raw)
+    gross_movement = math.fsum(abs(r[3]) for r in raw)
+    total_change = math.fsum(r[3] for r in raw)
+    if abs(total_change) <= 1e-9 * max(gross_movement, 1.0):
+        total_change = 0.0  # float noise, not a real change
+
+    segments = [
+        SegmentContribution(
+            segment=key,
+            baseline_value=b,
+            current_value=c,
+            change=change,
+            contribution_pct=(change / total_change) if total_change != 0 else 0.0,
+        )
+        for key, b, c, change in raw
+    ]
+
+    # Biggest mover first. Ties (common: equal and opposite moves, or no net
+    # change at all) are broken by direction - segments moving *with* the
+    # total first - then by label, so the same data always reports the same
+    # top segment whatever order the rows arrived in (review finding M-3).
+    direction = (total_change > 0) - (total_change < 0)
+
+    def sort_key(seg: SegmentContribution):
+        label = tuple("" if value is None else value for _, value in seg.segment)
+        return (-round(abs(seg.change), 9), -(seg.change * direction), label)
+
+    segments.sort(key=sort_key)
+
+    return SegmentContributionResult(
+        metric_column=metric_column,
+        dimension_columns=tuple(dimension_columns),
+        total_baseline=total_baseline,
+        total_current=total_current,
+        total_change=total_change,
+        segments=tuple(segments),
+        gross_movement=gross_movement,
+    )
+
+
+def _prepare(
+    df: pd.DataFrame, metric_column: str, dimension_columns: Sequence[str]
+) -> pd.DataFrame:
+    """The metric as numbers and each dimension as canonical text.
+
+    Dimensions go through `canonical_text` so a column that is integer in one
+    file and text (or float-with-blank) in the other can still be joined
+    (review findings H-2, H-4). A metric with no readable numbers at all is
+    rejected instead of summing to a misleading zero (H-1).
+    """
+    raw_metric = df[metric_column]
+    metric = pd.to_numeric(raw_metric, errors="coerce")
+    if metric.notna().sum() == 0 and raw_metric.notna().sum() > 0:
+        raise SegmentContributionError(f"Column {metric_column!r} has no numeric values to sum.")
+    frame = pd.DataFrame({metric_column: metric})
+    for column in dimension_columns:
+        frame[column] = canonical_text(df[column])
+    return frame
 
 
 def _build_segment_contribution_sql(metric_column: str, dimension_columns: Sequence[str]) -> str:

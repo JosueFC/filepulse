@@ -40,7 +40,7 @@ Rules run: `order_id` unique, `revenue >= 0`, `customer_email` null rate
 | 1 | ~30% of rows dropped (1,500 -> 929) | volume drift | `volume:row_count` WARNING, -38.1% | detected |
 | 2 | 25 order_ids duplicated | uniqueness fails | FAIL, 46 offending rows = 23 duplicated ids x 2 (2 of the 25 seeded ids were Store 28 rows, removed with that store) | detected, count verified against pandas |
 | 3 | `customer_email` nulls 2% -> ~18% | null-rate drift + rule | drift WARNING (2.1% -> 17.5%, +15.5 pts); rule FAIL (17.5% vs 5% limit) | detected |
-| 4 | Store 14 x Furniture sold at 45% of normal price | distribution drift | **no distribution drift** (`distribution:ok`) | **missed (F4)** |
+| 4 | Store 14 x Furniture sold at 45% of normal price | distribution drift | **no distribution drift** (`distribution::pass`) | **missed (F4)** |
 | 5 | 6 negative revenues (refunds leaking in) | min-value fails | FAIL, 6 rows | detected |
 | 6 | New region "Online"; Store 28 / South vanish | cardinality drift | `cardinality:region` (new Online, gone South), `cardinality:store` (gone Store 28) | detected |
 | 7 | `units` renamed `quantity`; `unit_price` becomes text like `$12.50` | schema drift | `schema:removed:units` FAIL, `schema:added:quantity` WARNING, `schema:type:unit_price` FAIL (float -> string); type rule FAIL | detected |

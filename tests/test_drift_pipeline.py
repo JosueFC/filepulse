@@ -107,7 +107,7 @@ def test_volume_drift_triggers_contribution_for_every_metric():
     # 200 -> 300 rows = +50% > 10%.
     assert by_id["volume:row_count"].status == CheckStatus.WARNING
     assert "+50.0%" in by_id["volume:row_count"].explanation
-    assert by_id["distribution:ok"].status == CheckStatus.PASS
+    assert by_id["distribution::pass"].status == CheckStatus.PASS
     assert by_id["segment_contribution:rev"].explanation == (
         "100% of the increase in rev (2,000.00 → 3,000.00) came from store=A, cat=X."
     )
@@ -179,7 +179,7 @@ def test_metric_with_too_few_values_becomes_a_finding_for_that_metric_only():
 
     assert by_id["distribution:rev"].status == CheckStatus.WARNING
     assert "Could not test" in by_id["distribution:rev"].explanation
-    assert "schema:ok" in by_id  # the rest of the suite still ran
+    assert "schema::pass" in by_id  # the rest of the suite still ran
 
 
 def test_without_dimension_columns_cardinality_and_contribution_are_skipped():

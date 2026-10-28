@@ -34,6 +34,12 @@ from app.core.profiler import ProfileReport
 
 DEFAULT_THRESHOLD = 0.1
 
+# Rates are floats, so a move of exactly 10 points can compute as
+# 0.10000000000000003 (30% -> 40%) or 0.09999999999999998 (20% -> 30%).
+# Without a tolerance "exactly at the threshold is not flagged" held for
+# some base rates and not others (review finding M-1).
+_EPSILON = 1e-9
+
 
 class NullDriftError(FilePulseError):
     """Raised for invalid null-drift inputs (e.g. an out-of-range threshold)."""
@@ -93,7 +99,7 @@ def detect_null_rate_drift(
     for name in common_columns:
         baseline_rate = baseline_by_name[name].null_rate
         current_rate = current_by_name[name].null_rate
-        if abs(current_rate - baseline_rate) > threshold:
+        if abs(current_rate - baseline_rate) > threshold + _EPSILON:
             changes.append(
                 NullRateChange(
                     column_name=name,

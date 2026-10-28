@@ -24,6 +24,7 @@ from app.core.errors import FilePulseError
 from app.core.profiler import ProfileReport
 
 DEFAULT_THRESHOLD = 0.1
+_EPSILON = 1e-9  # same boundary tolerance as null_drift
 
 
 class VolumeDriftError(FilePulseError):
@@ -66,7 +67,7 @@ class VolumeDriftResult:
         strictly exceeding it is (matches null_drift's own boundary
         convention, and the null_rate_threshold rule's `<=` == pass
         semantics, Day 8)."""
-        return abs(self.percent_change) > self.threshold
+        return abs(self.percent_change) > self.threshold + _EPSILON
 
 
 def detect_volume_drift(

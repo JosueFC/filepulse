@@ -24,6 +24,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+import numpy as np
 import pandas as pd
 from scipy.stats import ks_2samp
 
@@ -77,6 +78,27 @@ class DistributionDriftResult:
         return self.is_statistically_significant and self.is_practically_significant
 
 
+# More than this share of non-null values failing to read as numbers means
+# the column is not really numeric (e.g. "$12.50" prices): say so instead of
+# testing the handful of values that did parse.
+_MAX_NON_NUMERIC_SHARE = 0.10
+
+
+def _numeric_values(values: Sequence[float] | pd.Series, side: str) -> np.ndarray:
+    """Non-null values as floats, or DistributionDriftError if the column is
+    mostly not numeric (review finding H-1: this used to escape as a raw
+    ValueError and abort the whole drift run)."""
+    series = pd.Series(values).dropna()
+    numeric = pd.to_numeric(series, errors="coerce")
+    bad = series[numeric.isna()]
+    if len(bad) and len(bad) / len(series) > _MAX_NON_NUMERIC_SHARE:
+        raise DistributionDriftError(
+            f"{len(bad)} of {len(series)} values in the {side} data are not numeric "
+            f"(e.g. {str(bad.iloc[0])!r})."
+        )
+    return numeric.dropna().to_numpy(dtype=float)
+
+
 def detect_distribution_drift(
     baseline_values: Sequence[float] | pd.Series,
     current_values: Sequence[float] | pd.Series,
@@ -107,8 +129,8 @@ def detect_distribution_drift(
             f"effect_size_threshold must be between 0 and 1, got {effect_size_threshold!r}"
         )
 
-    baseline_clean = pd.Series(baseline_values).dropna().to_numpy(dtype=float)
-    current_clean = pd.Series(current_values).dropna().to_numpy(dtype=float)
+    baseline_clean = _numeric_values(baseline_values, "baseline")
+    current_clean = _numeric_values(current_values, "current")
 
     if len(baseline_clean) < 2 or len(current_clean) < 2:
         raise DistributionDriftError(

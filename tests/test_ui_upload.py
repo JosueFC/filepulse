@@ -109,10 +109,8 @@ def test_run_rules_renders_pass_and_fail_results():
 
 
 def test_rule_results_persist_across_an_unrelated_rerun():
-    """Results are stored in session_state precisely so they survive a
-    rerun triggered by touching some *other* widget, not just the rerun
-    immediately following the "Run rules" click.
-    """
+    """Results survive a rerun that does not change their inputs (e.g.
+    expanding something, or any widget outside the rule config)."""
     at = AppTest.from_file(APP_PATH)
     at = _upload_and_configure(at)
 
@@ -120,13 +118,178 @@ def test_rule_results_persist_across_an_unrelated_rerun():
     at.run(timeout=20)
     before = sorted(e.value for e in at.success) + sorted(e.value for e in at.error)
 
-    severity_sb = next(sb for sb in at.selectbox if sb.key == "rule_uniqueness_severity")
-    severity_sb.set_value(severity_sb.options[1])
-    at.run(timeout=20)
+    at.run(timeout=20)  # plain rerun, nothing changed
     after = sorted(e.value for e in at.success) + sorted(e.value for e in at.error)
 
     assert before == after
     assert not at.exception
+
+
+def _rendered(at: AppTest) -> str:
+    return " ".join(
+        [e.value for e in at.success] + [e.value for e in at.warning] + [e.value for e in at.error]
+    )
+
+
+def test_rule_results_become_stale_when_a_rule_changes():
+    """Review C-1: a verdict must not stay on screen after the rules that
+    produced it were edited."""
+    at = _upload_and_configure(AppTest.from_file(APP_PATH))
+    next(b for b in at.button if b.label == "Run rules").click()
+    at.run(timeout=20)
+    assert "has no null" in _rendered(at)
+
+    severity_sb = next(sb for sb in at.selectbox if sb.key == "rule_uniqueness_severity")
+    severity_sb.set_value(severity_sb.options[1])
+    at.run(timeout=20)
+
+    assert not at.exception
+    assert "out of date" in _rendered(at)
+    assert "has no null" not in _rendered(at)
+
+
+def test_rule_results_become_stale_when_a_different_file_is_uploaded():
+    at = _upload_and_configure(AppTest.from_file(APP_PATH))
+    next(b for b in at.button if b.label == "Run rules").click()
+    at.run(timeout=20)
+
+    other = CSV_CONTENT.replace(b"3,2024-01-18", b"4,2024-01-18")
+    at.file_uploader[0].set_value(("orders.csv", other, "text/csv"))
+    at.run(timeout=20)
+
+    assert not at.exception
+    assert "has no null" not in _rendered(at)
+    assert "duplicate value" not in _rendered(at)
+
+
+def test_drift_report_becomes_stale_when_a_threshold_changes():
+    at = _upload_and_configure(AppTest.from_file(APP_PATH))
+    _uploader(at, "Baseline CSV").set_value(("baseline.csv", BASELINE_CSV, "text/csv"))
+    at.run(timeout=20)
+    next(b for b in at.button if b.label == "Compare to baseline").click()
+    at.run(timeout=20)
+    assert "Row count went from 8 to 4" in _rendered(at)
+
+    next(n for n in at.number_input if n.key == "drift_volume_threshold").set_value(80.0)
+    at.run(timeout=20)
+
+    assert not at.exception
+    assert "out of date" in _rendered(at)
+    assert "Row count went from" not in _rendered(at)
+
+
+def test_drift_report_becomes_stale_when_the_baseline_is_swapped():
+    at = _upload_and_configure(AppTest.from_file(APP_PATH))
+    _uploader(at, "Baseline CSV").set_value(("baseline.csv", BASELINE_CSV, "text/csv"))
+    at.run(timeout=20)
+    next(b for b in at.button if b.label == "Compare to baseline").click()
+    at.run(timeout=20)
+
+    _uploader(at, "Baseline CSV").set_value(("baseline2.csv", CSV_CONTENT, "text/csv"))
+    at.run(timeout=20)
+
+    assert not at.exception
+    assert "Row count went from 8 to 4" not in _rendered(at)
+    assert "out of date" in _rendered(at)
+
+
+def _import_rules(at: AppTest, rules: list[dict]) -> None:
+    payload = json.dumps(rules).encode("utf-8")
+    at.file_uploader[2].set_value(("rule_config.json", payload, "application/json"))
+    at.run(timeout=20)
+
+
+def test_importing_rules_for_a_missing_column_warns_instead_of_crashing():
+    """Review H-5."""
+    at = _upload_and_configure(AppTest.from_file(APP_PATH))
+    _import_rules(
+        at,
+        [
+            {
+                "rule_id": "not_null__ghost",
+                "column_name": "ghost",
+                "rule_type": "not_null",
+                "parameters": {},
+                "severity": "error",
+            }
+        ],
+    )
+
+    assert not at.exception
+    assert any("ghost" in w.value and "not in this file" in w.value for w in at.warning)
+
+
+def test_edits_after_an_import_are_not_overwritten_on_the_next_rerun():
+    """Review M-4: the import used to be re-applied on every rerun."""
+    at = _upload_and_configure(AppTest.from_file(APP_PATH))
+    _import_rules(
+        at,
+        [
+            {
+                "rule_id": "min_value__revenue",
+                "column_name": "revenue",
+                "rule_type": "min_value",
+                "parameters": {"min_value": 50},
+                "severity": "warning",
+            }
+        ],
+    )
+    next(n for n in at.number_input if n.key == "rule_min_value_min_value").set_value(75.0)
+    at.run(timeout=20)
+    at.run(timeout=20)
+
+    assert not at.exception
+    assert next(n for n in at.number_input if n.key == "rule_min_value_min_value").value == 75.0
+
+
+def test_importing_two_rules_of_one_type_warns():
+    """Review M-5: the UI has one slot per rule type."""
+    at = _upload_and_configure(AppTest.from_file(APP_PATH))
+    rule = {
+        "column_name": "revenue",
+        "rule_type": "min_value",
+        "parameters": {"min_value": 1},
+        "severity": "error",
+    }
+    _import_rules(
+        at,
+        [
+            {**rule, "rule_id": "min_value__revenue"},
+            {**rule, "column_name": "units", "rule_id": "min_value__units"},
+        ],
+    )
+
+    assert not at.exception
+    assert any("Only one Minimum value rule" in w.value for w in at.warning)
+
+
+def test_small_null_rate_threshold_survives_import_without_rounding_to_zero():
+    """Review M-6: 0.004 used to become a 0% slider."""
+    at = _upload_and_configure(AppTest.from_file(APP_PATH))
+    _import_rules(
+        at,
+        [
+            {
+                "rule_id": "null_rate_threshold__revenue",
+                "column_name": "revenue",
+                "rule_type": "null_rate_threshold",
+                "parameters": {"max_null_rate": 0.004},
+                "severity": "error",
+            }
+        ],
+    )
+
+    value = next(n for n in at.number_input if n.key == "rule_null_rate_threshold_max_null_rate")
+    assert abs(value.value - 0.4) < 1e-9
+
+
+def test_markdown_in_data_is_shown_literally():
+    """Review M-7."""
+    from app.ui.findings_view import escape_markdown
+
+    assert escape_markdown("**bold** $x$ [l](u) a_b") == (
+        "\\*\\*bold\\*\\* \\$x\\$ \\[l\\]\\(u\\) a\\_b"
+    )
 
 
 def test_rule_config_download_button_present_and_nonempty():

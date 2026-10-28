@@ -21,7 +21,7 @@ classifiers = [
 ]
 
 dependencies = [
-    "streamlit>=1.35",
+    "streamlit>=1.60",
     "duckdb>=1.0",
     "pandas>=2.1",
     "scipy>=1.11",

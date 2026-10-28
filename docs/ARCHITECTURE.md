@@ -47,7 +47,7 @@ convention and checked by a smoke test (`tests/test_smoke.py`) that asserts
 none of the `app.core` modules reference Streamlit at import time.
 
 **Why this matters** is covered in full in
-[ADR-0001](adr/0001-core-ui-separation.md); the short version:
+[ADR-0001](adr/0001-separate-core-from-ui.md); the short version:
 
 - **Testability.** Every function in `core` is a plain Python function you
   can call from `pytest` with a DataFrame and some arguments — no Streamlit
@@ -370,13 +370,28 @@ verdict looks like and the two reports cannot drift apart visually.
   each dataset really has (`_profile_tolerantly`), so a missing primary key
   or metric becomes a finding, not an exception.
 - **Output is deterministic.** Collections are sorted (columns, values,
-  segments) so results diff cleanly run to run.
+  segments) so results diff cleanly run to run. Ties in segment ordering are
+  broken by magnitude, then direction, then label, so identical data gives an
+  identical top segment whatever the row order (review M-3).
+- **Values are normalised before comparison.** Cardinality and segment
+  contribution compare `canonical_text(...)` (`app/core/normalize.py`), so an
+  integer column that pandas turned into floats because of one blank still
+  reads `1`, not `1.0`.
+- **Thresholds tolerate float noise.** Comparisons against a threshold allow
+  an epsilon of 1e-9, so "exactly at the threshold" does not depend on where
+  on the 0-1 scale the change happens.
+- **A check that cannot run says so.** Cardinality, distribution and segment
+  contribution are guarded: if one raises a recoverable error (e.g. a text
+  value in a numeric column) the pipeline emits a WARNING "Could not run the
+  X check: ..." and carries on, instead of aborting the whole report. Threshold
+  mistakes still raise.
 - **Findings, not silence.** Each check emits one finding per drifted item;
   a check that found nothing emits a single PASS finding ("checked, clean").
   A check that cannot apply (no dimension or metric columns configured)
   emits nothing.
 - **Severity policy.** Removed columns and type changes are FAIL (they break
-  downstream consumers); every other drift is WARNING. There is no
+  downstream consumers), except integer<->float flips and a column that was
+  empty on one side, which are WARNING (review M-8); every other drift is WARNING. There is no
   per-check severity configuration yet.
 - **Statistical drift needs both gates.** Distribution drift is flagged only
   when the KS p-value is below `alpha` (0.05) *and* the KS statistic exceeds
@@ -390,10 +405,17 @@ verdict looks like and the two reports cannot drift apart visually.
 combination of dimension values in each dataset, joins the two sides (a
 segment missing from one side counts as 0), and expresses each segment's
 change as a share of the total change, so output reads "71% of the decline
-came from Store 14 / Furniture". The per-segment changes sum to exactly the total
-change, so the shares sum to 100% (tests verify this identity and the
-shares themselves against hand-calculated values). Where the total
-did not change, shares are defined as 0.0 rather than dividing by zero.
+came from Store 14 / Furniture". The total is the sum of the per-segment changes
+(computed with `math.fsum`), so the shares sum to 100% up to floating-point
+rounding (tests verify this identity and the shares against hand-calculated
+values). When the net change is negligible next to the gross movement
+(`REDISTRIBUTION_RATIO`, 5%), the result is flagged `is_redistribution` and
+reported as "redistributed between segments with almost no net change" rather
+than as percentages of a near-zero denominator (review H-3).
+
+Known limitation: when the total moves, shares are still shares of the *raw*
+change, so a segment that merely grew with the total is credited for it. An
+"excess over proportional change" decomposition is planned but not built.
 
 The pipeline runs it only where it explains something: for each metric whose
 distribution drifted, and for every metric when row volume drifted.
@@ -417,8 +439,13 @@ today's behaviour so closing the gap is a deliberate change.
 
 `app/ui/compare.py` adds the "Compare to baseline" section beneath the rule
 results: the file loaded on the page is *current*, the user uploads a
-baseline, and the unified findings are kept in `st.session_state` (cleared
-whenever the file or config changes, like rule results). Null-rate and volume
+baseline, and the unified findings are kept in `st.session_state` together with
+a *fingerprint* of everything they were computed from (`app/ui/run_state.py`:
+current file, baseline file, config, thresholds). A stored report is shown only
+while the fingerprint still matches; otherwise the page says it is out of date.
+Rule results work the same way (review C-1). Text from the data is
+Markdown-escaped before it is rendered (`findings_view.escape_markdown`, M-7),
+and file loading and profiling are cached on the file bytes (M-9). Null-rate and volume
 thresholds are adjustable there; the statistical thresholds use the tuned
 defaults in `DriftConfig`.
 
@@ -426,7 +453,7 @@ defaults in `DriftConfig`.
 
 | ADR | Decision | Where it shows up |
 |---|---|---|
-| [0001](adr/0001-core-ui-separation.md) | `core` is pure logic, `ui` is a thin Streamlit layer; dependency is one-way | everything — §1; also why drift and rules have no `st.` calls |
+| [0001](adr/0001-separate-core-from-ui.md) | `core` is pure logic, `ui` is a thin Streamlit layer; dependency is one-way | everything — §1; also why drift and rules have no `st.` calls |
 | [0002](adr/0002-rule-schema-design.md) | Rules are data (validated pydantic `RuleDefinition`s), not code; the engine dispatches by registry; results are a formal `RuleResult` | §4; its Day 16 update records the move to the shared `Finding` base |
 | [0003](adr/0003-distribution-drift-effect-size.md) | Distribution drift = KS significance AND a practical effect-size floor, using `D` itself as the effect size | §5.3; its Day 17 update records the default moving 0.10 -> 0.07 |
 

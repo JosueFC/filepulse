@@ -52,6 +52,7 @@ class DatasetProject:
         # Normalize list/other sequence inputs to tuples (dataclass is frozen).
         object.__setattr__(self, "dimension_columns", tuple(self.dimension_columns))
         object.__setattr__(self, "metric_columns", tuple(self.metric_columns))
+        _validate_roles(self.dimension_columns, self.metric_columns)
 
     def to_dict(self) -> dict:
         return {
@@ -75,21 +76,35 @@ class DatasetProject:
         if missing:
             raise ConfigError(f"Config is missing required field(s): {', '.join(missing)}")
 
+        for field_name in required_fields:
+            if not isinstance(data[field_name], str):
+                raise ConfigError(f"Config field {field_name!r} must be a string.")
+        role_lists = {}
+        for field_name in ("dimension_columns", "metric_columns"):
+            value = data.get(field_name, [])
+            if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+                raise ConfigError(f"Config field {field_name!r} must be a list of column names.")
+            role_lists[field_name] = tuple(value)
+
         return cls(
             name=data["name"],
             primary_key=data["primary_key"],
             date_column=data["date_column"],
-            dimension_columns=tuple(data.get("dimension_columns", [])),
-            metric_columns=tuple(data.get("metric_columns", [])),
+            dimension_columns=role_lists["dimension_columns"],
+            metric_columns=role_lists["metric_columns"],
         )
 
     @classmethod
     def from_json(cls, text: str) -> DatasetProject:
         try:
-            data = json.loads(text)
+            data = json.loads(text, parse_constant=_reject_json_constant)
         except json.JSONDecodeError as exc:
             raise ConfigError(f"Could not parse config JSON: {exc}") from exc
         return cls.from_dict(data)
+
+
+def _reject_json_constant(name: str) -> float:
+    raise ConfigError(f"Config JSON must not contain {name}.")
 
 
 def _missing_columns(candidates: Sequence[str], available: set[str]) -> list[str]:
@@ -130,6 +145,22 @@ def _validate_columns_exist(
         raise ConfigError(
             f"The following selected column(s) are not present in the uploaded schema: {details}"
         )
+
+
+def _validate_roles(dimension_columns: Sequence[str], metric_columns: Sequence[str]) -> None:
+    """A column is listed once per role, and cannot be both a dimension and a
+    metric: duplicates would produce duplicate findings and duplicate
+    segment rows downstream (review finding L-4)."""
+    for field_name, columns in (
+        ("dimension_columns", dimension_columns),
+        ("metric_columns", metric_columns),
+    ):
+        repeated = sorted({c for c in columns if list(columns).count(c) > 1})
+        if repeated:
+            raise ConfigError(f"{field_name} lists the same column more than once: {repeated}")
+    both = sorted(set(dimension_columns) & set(metric_columns))
+    if both:
+        raise ConfigError(f"Column(s) cannot be both a dimension and a metric: {both}")
 
 
 def create_dataset_project(

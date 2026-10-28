@@ -8,17 +8,26 @@ def test_package_has_version():
     assert app.__version__.count(".") >= 2
 
 
-def test_core_imports_without_streamlit():
-    """`app.core` must be importable without Streamlit present. See ADR-0001."""
-    import importlib
-    import sys
+def test_core_never_imports_streamlit():
+    """ADR-0001: `app.core` must not depend on Streamlit.
 
-    # Reload to be sure we're testing a fresh import path.
-    importlib.import_module("app.core")
-    # Nothing in core should have pulled streamlit in as a side effect.
-    core_modules = [m for m in sys.modules if m.startswith("app.core")]
-    for name in core_modules:
-        mod = sys.modules[name]
-        assert "streamlit" not in getattr(
-            mod, "__dict__", {}
-        ), f"{name} appears to reference streamlit; core must stay UI-free."
+    Checked on the source (AST), not on module dicts - the previous check
+    looked for the *name* "streamlit" in module namespaces, which a plain
+    ``import streamlit as st`` never creates (review M-10).
+    """
+    import ast
+    from pathlib import Path
+
+    core = Path(app.__file__).parent / "core"
+    offenders = []
+    for path in core.rglob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            names = []
+            if isinstance(node, ast.Import):
+                names = [a.name for a in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                names = [node.module]
+            if any(n == "streamlit" or n.startswith("streamlit.") for n in names):
+                offenders.append(str(path.relative_to(core)))
+    assert not offenders, f"app.core imports streamlit in: {offenders}"

@@ -6,6 +6,7 @@ This module is a thin presentation layer. All parsing, validation, and
 business logic live in app.core — see docs/adr/0001 for why.
 """
 
+import io
 from collections.abc import Callable
 
 import duckdb
@@ -31,8 +32,9 @@ from app.core.rules.schema import (
     rules_from_json,
     rules_to_json,
 )
+from app.ui import run_state
 from app.ui.compare import DRIFT_FINDINGS_KEY, render_compare_to_baseline
-from app.ui.findings_view import render_finding
+from app.ui.findings_view import escape_markdown, render_finding
 
 st.set_page_config(page_title="FilePulse — Upload", page_icon="📤", layout="wide")
 
@@ -72,11 +74,30 @@ _DEFAULT_ENABLED_RULE_TYPES = frozenset(
 )
 
 
+@st.cache_data(show_spinner=False, max_entries=8)
+def _cached_load(data: bytes):
+    """Parse once per distinct file content, not on every widget click (M-9)."""
+    return load_csv(io.BytesIO(data))
+
+
+@st.cache_data(show_spinner=False, max_entries=8)
+def _cached_profile(data: bytes, project_json: str):
+    df, _ = _cached_load(data)
+    return profile_dataset(df, DatasetProject.from_json(project_json))
+
+
+RULE_RESULTS_KEY = "rule_results"
+
+
+def _clear_results_for_rules() -> None:
+    run_state.clear(RULE_RESULTS_KEY)
+
+
 def _clear_results() -> None:
     """Drop every stored run (rules and drift): they belong to a specific
     file + config, and either changing invalidates them."""
-    st.session_state.pop("rule_results", None)
-    st.session_state.pop(DRIFT_FINDINGS_KEY, None)
+    run_state.clear(RULE_RESULTS_KEY)
+    run_state.clear(DRIFT_FINDINGS_KEY)
 
 
 def _default_column_for_rule_type(rule_type: RuleType, project: DatasetProject) -> str | None:
@@ -101,79 +122,75 @@ def _default_column_for_rule_type(rule_type: RuleType, project: DatasetProject) 
     return None  # row_count_range: dataset-level, no column
 
 
-def _params_none(key_prefix: str, defaults: dict) -> dict:
+def _seed(key: str, value: object, force: bool) -> None:
+    """Put `value` in session_state: always when `force` (an import just
+    happened), otherwise only if the widget has no value yet. Never
+    overwriting on ordinary reruns is what lets the user's own edits stick
+    (review finding M-4)."""
+    if force:
+        st.session_state[key] = value
+    else:
+        st.session_state.setdefault(key, value)
+
+
+def _params_none(key_prefix: str, defaults: dict, force: bool) -> dict:
     return {}
 
 
-def _params_min_value(key_prefix: str, defaults: dict) -> dict:
+def _params_min_value(key_prefix: str, defaults: dict, force: bool) -> dict:
     state_key = f"{key_prefix}_min_value"
-    if "min_value" in defaults:
-        st.session_state[state_key] = float(defaults["min_value"])
-    else:
-        st.session_state.setdefault(state_key, 0.0)
+    _seed(state_key, float(defaults.get("min_value", 0.0)), force)
     value = st.number_input("Minimum value", key=state_key)
     return {"min_value": value}
 
 
-def _params_max_date_age(key_prefix: str, defaults: dict) -> dict:
+def _params_max_date_age(key_prefix: str, defaults: dict, force: bool) -> dict:
     state_key = f"{key_prefix}_max_age_days"
-    if "max_age_days" in defaults:
-        st.session_state[state_key] = int(defaults["max_age_days"])
-    else:
-        st.session_state.setdefault(state_key, 30)
+    _seed(state_key, int(defaults.get("max_age_days", 30)), force)
     value = st.number_input("Max age (days)", min_value=1, key=state_key)
     return {"max_age_days": value}
 
 
-def _params_null_rate_threshold(key_prefix: str, defaults: dict) -> dict:
+def _params_null_rate_threshold(key_prefix: str, defaults: dict, force: bool) -> dict:
     state_key = f"{key_prefix}_max_null_rate"
-    if "max_null_rate" in defaults:
-        st.session_state[state_key] = int(round(float(defaults["max_null_rate"]) * 100))
-    else:
-        st.session_state.setdefault(state_key, 10)
-    pct = st.slider("Max null rate (%)", 0, 100, key=state_key)
+    # A float percentage, not an integer slider: an imported 0.004 (0.4%) used
+    # to be rounded to 0% and silently became a "no nulls at all" rule (M-6).
+    _seed(state_key, float(defaults.get("max_null_rate", 0.10)) * 100, force)
+    pct = st.number_input(
+        "Max null rate (%)", min_value=0.0, max_value=100.0, step=0.1, format="%.2f", key=state_key
+    )
     return {"max_null_rate": pct / 100}
 
 
-def _params_expected_data_type(key_prefix: str, defaults: dict) -> dict:
+def _params_expected_data_type(key_prefix: str, defaults: dict, force: bool) -> dict:
     options = list(EXPECTED_DATA_TYPES)
     state_key = f"{key_prefix}_expected_type"
-    if defaults.get("expected_type") in options:
-        st.session_state[state_key] = defaults["expected_type"]
-    else:
-        st.session_state.setdefault(state_key, options[0])
+    initial = defaults.get("expected_type")
+    _seed(state_key, initial if initial in options else options[0], force)
     value = st.selectbox("Expected type", options=options, key=state_key)
     return {"expected_type": value}
 
 
-def _params_row_count_range(key_prefix: str, defaults: dict) -> dict:
+def _params_row_count_range(key_prefix: str, defaults: dict, force: bool) -> dict:
     col_a, col_b = st.columns(2)
 
     min_key = f"{key_prefix}_min_rows"
-    if "min_rows" in defaults:
-        st.session_state[min_key] = int(defaults["min_rows"])
-    else:
-        st.session_state.setdefault(min_key, 1)
+    _seed(min_key, int(defaults.get("min_rows", 1)), force)
     min_rows = col_a.number_input("Min rows", min_value=0, key=min_key)
 
     max_enabled_key = f"{key_prefix}_max_rows_enabled"
-    st.session_state.setdefault(max_enabled_key, "max_rows" in defaults)
-    if "max_rows" in defaults:
-        st.session_state[max_enabled_key] = True
+    _seed(max_enabled_key, "max_rows" in defaults, force)
     set_max = col_b.checkbox("Set max rows", key=max_enabled_key)
 
     parameters: dict = {"min_rows": int(min_rows)}
     if set_max:
         max_key = f"{key_prefix}_max_rows"
-        if "max_rows" in defaults:
-            st.session_state[max_key] = int(defaults["max_rows"])
-        else:
-            st.session_state.setdefault(max_key, 1000)
+        _seed(max_key, int(defaults.get("max_rows", 1000)), force)
         parameters["max_rows"] = int(col_b.number_input("Max rows", min_value=0, key=max_key))
     return parameters
 
 
-_RULE_PARAM_WIDGETS: dict[RuleType, Callable[[str, dict], dict]] = {
+_RULE_PARAM_WIDGETS: dict[RuleType, Callable[[str, dict, bool], dict]] = {
     RuleType.UNIQUENESS: _params_none,
     RuleType.NOT_NULL: _params_none,
     RuleType.MIN_VALUE: _params_min_value,
@@ -205,11 +222,39 @@ _RULE_PARAM_WIDGETS: dict[RuleType, Callable[[str, dict], dict]] = {
 # loop below rather than by a per-type function, need seeding here.
 
 
-def _seed_rule_widget_state_from_import(imported_rules: list[RuleDefinition]) -> None:
+def _usable_imported_rules(
+    imported_rules: list[RuleDefinition], column_names: list[str]
+) -> tuple[dict[RuleType, RuleDefinition], list[str]]:
+    """Pick at most one imported rule per type, and say what was left out.
+
+    Returns (rules by type, warnings). Rules naming a column that is not in
+    this file are skipped (H-5: seeding a selectbox with a value that is not
+    among its options raises). The UI has one slot per rule type, so when
+    the file holds several rules of one type only the first is shown (M-5).
+    """
+    usable: dict[RuleType, RuleDefinition] = {}
+    warnings: list[str] = []
+    for rule in imported_rules:
+        if rule.column_name is not None and rule.column_name not in column_names:
+            warnings.append(
+                f"Skipped {RULE_TYPE_LABELS[rule.rule_type]} rule for column "
+                f"'{rule.column_name}': that column is not in this file."
+            )
+        elif rule.rule_type in usable:
+            warnings.append(
+                f"Only one {RULE_TYPE_LABELS[rule.rule_type]} rule can be edited here; "
+                f"the extra rule for '{rule.column_name or 'dataset'}' was not loaded."
+            )
+        else:
+            usable[rule.rule_type] = rule
+    return usable, warnings
+
+
+def _seed_rule_widget_state_from_import(imported_by_type: dict[RuleType, RuleDefinition]) -> None:
     """Write imported rule values directly into session_state so they take
     effect even if the rule widgets already exist from an earlier render.
+    Called once per distinct imported file (M-4), never on later reruns.
     """
-    imported_by_type = {r.rule_type: r for r in imported_rules}
     for rule_type in RuleType:
         key_prefix = f"rule_{rule_type.value}"
         imported_rule = imported_by_type.get(rule_type)
@@ -231,12 +276,17 @@ uploaded_file = st.file_uploader("Choose a CSV file", type=["csv"])
 if uploaded_file is None:
     st.info("Waiting for a file to be uploaded.")
 else:
+    file_bytes = uploaded_file.getvalue()
+    file_digest = run_state.digest(file_bytes)
     try:
-        df, schema = load_csv(uploaded_file)
+        df, schema = _cached_load(file_bytes)
     except IngestionError as exc:
-        st.error(f"Could not load **{uploaded_file.name}**: {exc}")
+        st.error(f"Could not load **{escape_markdown(uploaded_file.name)}**: {exc}")
     else:
-        st.success(f"Loaded **{uploaded_file.name}** — {df.shape[0]} rows × {df.shape[1]} columns.")
+        st.success(
+            f"Loaded **{escape_markdown(uploaded_file.name)}** — "
+            f"{df.shape[0]} rows × {df.shape[1]} columns."
+        )
 
         st.subheader("Inferred schema")
         st.dataframe(schema_to_dataframe(schema), width="stretch", hide_index=True)
@@ -267,7 +317,7 @@ else:
             try:
                 imported_project = DatasetProject.from_json(config_file.getvalue().decode("utf-8"))
                 validate_against_schema(imported_project, column_names)
-                st.success(f"Loaded config **{imported_project.name}**.")
+                st.success(f"Loaded config **{escape_markdown(imported_project.name)}**.")
             except (ConfigError, UnicodeDecodeError) as exc:
                 st.warning(f"Could not apply imported config to this file: {exc}")
                 imported_project = None
@@ -347,7 +397,7 @@ else:
                 project = None
 
         if project is not None:
-            st.success(f"Configuration **{project.name}** is valid.")
+            st.success(f"Configuration **{escape_markdown(project.name)}** is valid.")
             st.json(project.to_dict())
             st.download_button(
                 "Download config as JSON",
@@ -362,7 +412,7 @@ else:
             st.subheader("Profiler report")
 
             try:
-                report = profile_dataset(df, project)
+                report = _cached_profile(file_bytes, project.to_json())
             except ConfigError as exc:
                 st.error(f"Could not profile this dataset: {exc}")
             else:
@@ -421,26 +471,40 @@ else:
                 "here requires touching code."
             )
 
-            imported_rules: list[RuleDefinition] | None = None
+            imported_by_type: dict[RuleType, RuleDefinition] = {}
+            just_imported = False
             rules_config_file = st.file_uploader(
                 "Import a saved rule configuration (JSON) — optional",
                 type=["json"],
                 key="rules_config_upload",
             )
             if rules_config_file is not None:
+                import_bytes = rules_config_file.getvalue()
+                import_digest = run_state.digest(import_bytes, ",".join(column_names))
                 try:
-                    imported_rules = rules_from_json(rules_config_file.getvalue().decode("utf-8"))
-                    _seed_rule_widget_state_from_import(imported_rules)
-                    st.success(
-                        f"Loaded {len(imported_rules)} rule(s) from the imported configuration."
-                    )
-                except (RuleConfigError, ValidationError, UnicodeDecodeError) as exc:
+                    imported_rules = rules_from_json(import_bytes.decode("utf-8"))
+                except (RuleConfigError, ValidationError, UnicodeDecodeError, ValueError) as exc:
                     st.warning(f"Could not load the imported rule configuration: {exc}")
-                    imported_rules = None
-
-            imported_by_type: dict[RuleType, RuleDefinition] = (
-                {r.rule_type: r for r in imported_rules} if imported_rules else {}
-            )
+                else:
+                    imported_by_type, import_warnings = _usable_imported_rules(
+                        imported_rules, column_names
+                    )
+                    st.success(
+                        f"Loaded {len(imported_by_type)} rule(s) from the imported configuration."
+                    )
+                    for warning in import_warnings:
+                        st.warning(escape_markdown(warning))
+                    # Seed the widgets once per imported file: re-seeding on
+                    # every rerun wiped the user's edits as soon as they
+                    # touched anything (M-4).
+                    just_imported = st.session_state.get("rules_import_digest") != import_digest
+                    if just_imported:
+                        _seed_rule_widget_state_from_import(imported_by_type)
+                        st.session_state["rules_import_digest"] = import_digest
+                        _clear_results_for_rules()
+            else:
+                st.session_state.pop("rules_import_digest", None)
+                just_imported = False
             schema_by_name = {s.name: s.inferred_type for s in schema}
 
             active_rules: list[RuleDefinition] = []
@@ -480,14 +544,20 @@ else:
                             "Column", options=column_names, key=f"{key_prefix}_column"
                         )
 
+                    # Imported parameters are forced into the widgets only on
+                    # the run that performed the import; afterwards the
+                    # user's own edits are left alone (M-4).
+                    force = just_imported and imported_rule is not None
                     param_defaults = dict(imported_rule.parameters) if imported_rule else {}
                     if (
                         not imported_rule
                         and rule_type == RuleType.EXPECTED_DATA_TYPE
                         and column_name in schema_by_name
                     ):
+                        # Only the first-ever value: suggest the inferred type,
+                        # then leave the user's choice alone.
                         param_defaults = {"expected_type": schema_by_name[column_name]}
-                    parameters = _RULE_PARAM_WIDGETS[rule_type](key_prefix, param_defaults)
+                    parameters = _RULE_PARAM_WIDGETS[rule_type](key_prefix, param_defaults, force)
 
                     st.session_state.setdefault(f"{key_prefix}_severity", RuleSeverity.ERROR)
                     severity = st.selectbox(
@@ -523,20 +593,32 @@ else:
                 key="download_rule_config",
             )
 
+            # A run is valid only for the exact file + config + rules it was
+            # computed from (C-1).
+            rules_fingerprint = run_state.digest(
+                file_digest, project.to_json(), rules_to_json(active_rules) if active_rules else ""
+            )
             if st.button("Run rules", type="primary", disabled=not active_rules):
                 rules_con = duckdb.connect()
                 try:
                     try:
-                        st.session_state["rule_results"] = evaluate_rules(
-                            df, rules_con, active_rules
+                        run_state.store(
+                            RULE_RESULTS_KEY,
+                            rules_fingerprint,
+                            evaluate_rules(df, rules_con, active_rules),
                         )
-                    except RuleEngineError as exc:
-                        st.session_state.pop("rule_results", None)
-                        st.error(f"Could not evaluate rules: {exc}")
+                    except (RuleEngineError, duckdb.Error, ValueError, TypeError) as exc:
+                        run_state.clear(RULE_RESULTS_KEY)
+                        st.error(f"Could not evaluate rules: {escape_markdown(str(exc))}")
                 finally:
                     rules_con.close()
 
-            stored_results = st.session_state.get("rule_results")
+            stored_results, results_stale = run_state.fetch(RULE_RESULTS_KEY, rules_fingerprint)
+            if results_stale:
+                st.warning(
+                    "The rule results below are out of date - the file, configuration or "
+                    "rules changed since they were run. Click **Run rules** to refresh."
+                )
             if stored_results:
                 st.subheader("Rule results")
                 for result in stored_results:
@@ -546,4 +628,4 @@ else:
                     render_finding(result, extra_details=extra)
 
             st.divider()
-            render_compare_to_baseline(df, project)
+            render_compare_to_baseline(df, project, file_digest)

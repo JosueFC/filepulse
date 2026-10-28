@@ -81,10 +81,13 @@ filepulse/
 └── README.md
 ```
 
-The `core` / `ui` split is the load-bearing architectural choice — see [ADR-0001](docs/adr/0001-core-ui-separation.md) for the reasoning.
+The `core` / `ui` split is the load-bearing architectural choice — see [ADR-0001](docs/adr/0001-separate-core-from-ui.md) for the reasoning.
 
 ## Known Limitations
 
+- **One rule per rule type in the UI.** A saved rule file with several rules of one type loads only the first and says so; the engine itself handles any number.
+- **Segment shares are shares of the raw change.** When the total moves, a segment that merely grew with the total is credited for it (see `docs/review-response-v0.3.md`).
+- **Rule and drift results are tied to their inputs.** Changing the file, config, rules, baseline or thresholds marks a shown result "out of date" until it is re-run.
 - **Baselines are not stored.** "Compare to baseline" needs the earlier file re-uploaded each session; there is no history of past runs or saved baselines (same stand-in situation as configs).
 - **Drift is blind to small, localized shifts.** A change confined to a small segment (a few percent of rows) is inside normal aggregate noise, so the distribution and volume checks do not see it; the Day 17 validation measured this (`docs/validation-log.md`, finding F4). Per-segment drift detection is future work.
 - **Dataset project configuration is not persisted.** `app/core/config.py` defines a `DatasetProject` (primary key, date column, dimension columns, metric columns) with JSON export/import (`to_json`/`from_json`, `save_config`/`load_config`). This is a stand-in for real, database-backed persistence — there is no storage layer yet. A configuration only survives between sessions if the user manually downloads the JSON from the UI and re-uploads it later. Re-importing a saved config against a different file re-validates every referenced column against that file's schema, so a stale or mismatched config fails with a clear error rather than silently applying.

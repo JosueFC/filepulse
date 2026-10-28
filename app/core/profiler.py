@@ -231,6 +231,7 @@ def _build_duplicate_sql(primary_key: str) -> tuple[str, str]:
         "SELECT COUNT(*) FROM (\n"
         f"    SELECT {ident}\n"
         "    FROM dataset\n"
+        f"    WHERE {ident} IS NOT NULL\n"
         f"    GROUP BY {ident}\n"
         "    HAVING COUNT(*) > 1\n"
         ") AS duplicated_keys"
@@ -242,7 +243,7 @@ def _build_duplicate_sql(primary_key: str) -> tuple[str, str]:
         f"           COUNT(*) OVER (PARTITION BY {ident}) AS occurrence_count\n"
         "    FROM dataset\n"
         ")\n"
-        "SELECT COUNT(*) FROM pk_counts WHERE occurrence_count > 1"
+        "SELECT COUNT(*) FROM pk_counts WHERE occurrence_count > 1 AND pk_value IS NOT NULL"
     )
 
     return group_sql, row_sql

@@ -9,6 +9,7 @@ See docs/adr/0002-rule-schema-design.md for the full rationale.
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Callable, Sequence
 from enum import Enum
 from typing import Any
@@ -75,6 +76,8 @@ def _require_number(parameters: dict[str, Any], key: str, *, positive: bool = Fa
     value = parameters[key]
     if not isinstance(value, int | float) or isinstance(value, bool):
         raise ValueError(f"parameter {key!r} must be numeric, got {value!r}")
+    if not math.isfinite(value):
+        raise ValueError(f"parameter {key!r} must be a finite number, got {value!r}")
     if positive and value <= 0:
         raise ValueError(f"parameter {key!r} must be positive, got {value!r}")
 
@@ -213,6 +216,12 @@ class RuleConfigError(FilePulseError):
     """
 
 
+def _reject_json_constant(name: str) -> float:
+    """json.loads accepts NaN / Infinity / -Infinity by default; a rule
+    threshold of NaN breaks the SQL and one of Infinity can never fail."""
+    raise RuleConfigError(f"Rule configuration JSON must not contain {name}.")
+
+
 def rules_to_json(rules: Sequence[RuleDefinition], *, indent: int | None = 2) -> str:
     """Serialize a list of rules to JSON.
 
@@ -228,7 +237,7 @@ def rules_to_json(rules: Sequence[RuleDefinition], *, indent: int | None = 2) ->
 def rules_from_json(text: str) -> list[RuleDefinition]:
     """Parse a list of rules from JSON produced by `rules_to_json()`."""
     try:
-        data = json.loads(text)
+        data = json.loads(text, parse_constant=_reject_json_constant)
     except json.JSONDecodeError as exc:
         raise RuleConfigError(f"Could not parse rule configuration JSON: {exc}") from exc
 

@@ -27,6 +27,7 @@ from dataclasses import dataclass
 import duckdb
 import pandas as pd
 
+from app.core.normalize import canonical_text
 from app.core.sql_utils import quote_ident
 
 
@@ -103,7 +104,8 @@ def get_distinct_values(
     Registers `df` on `con` as the view "dataset", matching the same
     convention profiler.py and rules/engine.py use.
     """
-    con.register("dataset", df)
+    # Canonical text first, so 1 and 1.0 are the same value (review H-2).
+    con.register("dataset", pd.DataFrame({column: canonical_text(df[column])}))
     ident = quote_ident(column)
     rows = con.execute(f"SELECT DISTINCT {ident} FROM dataset WHERE {ident} IS NOT NULL").fetchall()
     return frozenset(str(row[0]) for row in rows)
