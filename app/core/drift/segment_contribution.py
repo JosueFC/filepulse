@@ -250,6 +250,9 @@ def _prepare(
     """
     raw_metric = df[metric_column]
     metric = pd.to_numeric(raw_metric, errors="coerce")
+    # Infinity is not a measurement: left in, it turns every total and share into
+    # inf/NaN. Treat it as missing, like any other unreadable value.
+    metric = metric.replace([float("inf"), float("-inf")], float("nan"))
     if metric.notna().sum() == 0 and raw_metric.notna().sum() > 0:
         raise SegmentContributionError(f"Column {metric_column!r} has no numeric values to sum.")
     frame = pd.DataFrame({metric_column: metric})

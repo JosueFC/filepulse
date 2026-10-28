@@ -96,7 +96,8 @@ def _numeric_values(values: Sequence[float] | pd.Series, side: str) -> np.ndarra
             f"{len(bad)} of {len(series)} values in the {side} data are not numeric "
             f"(e.g. {str(bad.iloc[0])!r})."
         )
-    return numeric.dropna().to_numpy(dtype=float)
+    # Infinity is not a measurement; it would also break the effect-size maths.
+    return numeric.replace([np.inf, -np.inf], np.nan).dropna().to_numpy(dtype=float)
 
 
 def detect_distribution_drift(

@@ -156,10 +156,19 @@ def _read_raw_text(source: Source) -> str:
         raw = source.read()
         raw_bytes = raw.encode("utf-8") if isinstance(raw, str) else raw
 
+    if b"\x00" in raw_bytes:
+        raise IngestionError(
+            "The file contains NUL bytes, so it is not a plain-text CSV (it may be a "
+            "binary or spreadsheet file renamed to .csv). Export it again as CSV."
+        )
+
     try:
         return raw_bytes.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
-        raise IngestionError(f"File is not valid UTF-8 text: {exc}") from exc
+        raise IngestionError(
+            "File is not valid UTF-8 text. If it came from Excel, use Save As -> "
+            f"'CSV UTF-8 (Comma delimited)' and upload that. Details: {exc}"
+        ) from exc
 
 
 def _check_header_names(text: str, delimiter: str) -> None:

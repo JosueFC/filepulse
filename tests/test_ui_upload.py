@@ -485,3 +485,46 @@ def test_report_download_button_appears_once_something_has_run():
 
     assert not at.exception
     assert any(d.label == "Download report (HTML)" for d in at.download_button)
+
+
+# --- Edge cases through the UI (Day 22) -----------------------------------------
+
+
+def _upload_raw(data: bytes) -> AppTest:
+    at = AppTest.from_file(APP_PATH)
+    at.run(timeout=20)
+    at.file_uploader[0].set_value(("x.csv", data, "text/csv"))
+    at.run(timeout=20)
+    return at
+
+
+def test_unreadable_uploads_show_a_message_not_a_traceback():
+    for data, expected in [
+        (b"", "empty"),
+        (b"a,b,c\n", "no data rows"),
+        (bytes(range(256)), "NUL bytes"),
+        ("a,b\ncaf\xe9,1\n".encode("latin-1"), "CSV UTF-8"),
+    ]:
+        at = _upload_raw(data)
+
+        assert not at.exception
+        assert any(expected in e.value for e in at.error), expected
+
+
+def test_awkward_but_loadable_uploads_build_and_run_without_error():
+    header = b"id,order_date,region,revenue\n"
+    for data in [
+        header + b"1,2024-01-01,,\n2,2024-01-02,,\n",  # blank columns
+        header + b"1,2024-01-01,a,inf\n2,2024-01-02,b,1\n",  # infinity
+        header + b"1,2024-01-01,<script>alert(1)</script>,1\n",  # markup in data
+        b"id\n1\n2\n",  # a single column
+    ]:
+        at = _upload_raw(data)
+        next(b for b in at.button if b.label == "Build config").click()
+        at.run(timeout=20)
+        rules = [b for b in at.button if b.label == "Run rules"]
+        if rules:
+            rules[0].click()
+            at.run(timeout=20)
+
+        assert not at.exception

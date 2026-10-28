@@ -13,6 +13,7 @@ developer) can inspect exactly what ran.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -184,16 +185,29 @@ def _build_metric_summary_sql(metric_columns: Sequence[str]) -> str:
     Each value is TRY_CAST to DOUBLE first so the query is robust even if a
     metric column ended up with an object/string dtype in the DataFrame —
     non-numeric entries become NULL and are excluded, matching how the
-    other aggregates already treat missing data.
+    other aggregates already treat missing data. Infinite values are excluded
+    the same way (see below).
     """
     parts = []
     for col in metric_columns:
-        cast_expr = f"TRY_CAST({quote_ident(col)} AS DOUBLE)"
+        raw = f"TRY_CAST({quote_ident(col)} AS DOUBLE)"
+        # Infinity is not a measurement. Left in, the mean is infinite and
+        # STDDEV_SAMP raises "out of range" on some DuckDB versions, which
+        # would abort the whole profile - so only finite values are summarised.
+        cast_expr = f"CASE WHEN isfinite({raw}) THEN {raw} END"
         parts.append(f"AVG({cast_expr}) AS {quote_ident(col + '__mean')}")
         parts.append(f"STDDEV_SAMP({cast_expr}) AS {quote_ident(col + '__std')}")
         parts.append(f"MIN({cast_expr}) AS {quote_ident(col + '__min')}")
         parts.append(f"MAX({cast_expr}) AS {quote_ident(col + '__max')}")
     return "SELECT " + ",\n       ".join(parts) + "\nFROM dataset"
+
+
+def _finite_or_none(value: float | None) -> float | None:
+    """NaN and +/-infinity are not statistics a reader can use (an infinite value
+    in the column makes the mean infinite and the std NaN); show "no value"."""
+    if value is None or not math.isfinite(value):
+        return None
+    return value
 
 
 def _run_metric_summary_query(
@@ -206,10 +220,10 @@ def _run_metric_summary_query(
     return [
         MetricSummary(
             name=col,
-            mean=values[f"{col}__mean"],
-            std=values[f"{col}__std"],
-            min=values[f"{col}__min"],
-            max=values[f"{col}__max"],
+            mean=_finite_or_none(values[f"{col}__mean"]),
+            std=_finite_or_none(values[f"{col}__std"]),
+            min=_finite_or_none(values[f"{col}__min"]),
+            max=_finite_or_none(values[f"{col}__max"]),
         )
         for col in metric_columns
     ]

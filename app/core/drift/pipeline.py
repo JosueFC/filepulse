@@ -436,8 +436,9 @@ def _distribution_drift_finding(result: DistributionDriftResult) -> DriftFinding
     )
 
 
-def _segment_label(segment: tuple[tuple[str, str], ...]) -> str:
-    return ", ".join(f"{dim}={value}" for dim, value in segment)
+def _segment_label(segment: tuple[tuple[str, str | None], ...]) -> str:
+    # A missing value reads as "(blank)", not Python's "None".
+    return ", ".join(f"{dim}={'(blank)' if value is None else value}" for dim, value in segment)
 
 
 def _contribution_findings(

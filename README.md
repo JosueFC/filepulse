@@ -89,6 +89,9 @@ The report can be downloaded as a single **HTML file** (the "Download report (HT
 
 ## Known Limitations
 
+- **Infinite values** (`inf`) in a numeric column are left out of the profile statistics and ignored by the drift checks; they are not flagged as a problem by themselves.
+- **Tiny samples have little statistical power.** With a handful of rows the distribution check cannot tell a real shift from chance, so a total that moves a lot can still go unflagged; the volume and segment checks cover the rest.
+- **A blank header cell is named `Unnamed: N`** (pandas' default), where N is the column position.
 - **Rule and drift results are tied to their inputs.** Changing the file, config, rules, baseline or thresholds marks a shown result "out of date" until it is re-run.
 - **Baselines are not stored.** "Compare to baseline" needs the earlier file re-uploaded each session; there is no history of past runs or saved baselines (same stand-in situation as configs).
 - **Drift is blind to small, localized shifts.** A change confined to a small segment (a few percent of rows) is inside normal aggregate noise, so the distribution and volume checks do not see it; the Day 17 validation measured this (`docs/validation-log.md`, finding F4). Per-segment drift detection is future work.

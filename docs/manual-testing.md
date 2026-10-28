@@ -182,3 +182,12 @@ visual/UX confirmation and anything requiring a real browser session.
 2. Open the downloaded file by double-clicking it, outside the app, with no internet: it should look like the on-screen report (verdict, counts, problems first).
 3. Expand "Passed checks"; try your browser's Print to PDF.
 4. A CSV whose region value is `<b>x</b>` must appear as literal text in the file.
+
+## Day 22: awkward files
+
+Upload each of these and confirm you get a plain message (or a sensible report), never a stack trace:
+1. An empty file, and a file with only a header row.
+2. A spreadsheet saved as `.xlsx` and renamed `.csv` (message about NUL bytes / not plain text).
+3. An Excel "CSV" saved with accents and not as UTF-8 (message tells you to use "CSV UTF-8").
+4. A file with one column, a column that is completely blank, and a column containing `inf`.
+5. A baseline whose column names differ only by capital letters (reported as removed/new columns).
