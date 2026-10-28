@@ -367,7 +367,12 @@ else:
 
         default_name = imported_project.name if imported_project else "My Dataset Project"
         default_primary_key = imported_project.primary_key if imported_project else None
-        default_date_column = imported_project.date_column if imported_project else None
+        # Without an import, suggest the first column that really holds dates
+        # (rather than whatever column comes first, which was often an ID).
+        first_date_column = next((c.name for c in schema if c.inferred_type == "date"), None)
+        default_date_column = (
+            imported_project.date_column if imported_project else first_date_column
+        )
         default_dimensions = imported_project.dimension_columns if imported_project else ()
         default_metrics = imported_project.metric_columns if imported_project else ()
 
@@ -382,6 +387,13 @@ else:
             options=column_names,
             index=_default_index(column_names, default_date_column),
         )
+        _date_type = next((c.inferred_type for c in schema if c.name == date_column), None)
+        if _date_type != "date":
+            st.caption(
+                f"⚠️ FilePulse reads '{escape_markdown(date_column)}' as {_date_type}, not as dates, "
+                "so date checks (latest date, date range) will not be meaningful. "
+                "Pick a column that holds dates if the file has one."
+            )
         dimension_columns = st.multiselect(
             "Dimension columns",
             options=column_names,
@@ -582,6 +594,12 @@ else:
                         default_enabled = rule_type in _DEFAULT_ENABLED_RULE_TYPES and (
                             is_dataset_level or default_column is not None
                         )
+                        if rule_type == RuleType.MAX_DATE_AGE:
+                            # A freshness check on a column that is not dates
+                            # can only fail with "no valid dates".
+                            default_enabled = default_enabled and (
+                                schema_by_name.get(default_column) == "date"
+                            )
                         st.session_state.setdefault(f"{key_prefix}_enabled", default_enabled)
                         enabled = st.checkbox("Enabled", key=f"{key_prefix}_enabled")
 

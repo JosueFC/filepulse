@@ -184,3 +184,30 @@ def test_identical_baseline_reports_no_drift():
 
     assert not at.exception
     assert any("No drift detected" in s.value for s in at.success)
+
+
+# --- Date column defaults (found while testing the hosted app) -------------------
+
+
+def test_date_column_defaults_to_the_first_column_that_holds_dates():
+    at = _loaded()  # order_id, order_date, region, revenue
+
+    date_sb = next(sb for sb in at.selectbox if sb.label == "Date column")
+
+    assert date_sb.value == "order_date"
+    assert not any("not as dates" in c.value for c in at.caption)
+
+
+def test_a_file_without_dates_warns_and_does_not_default_the_freshness_rule_on():
+    no_dates = b"user_id,heart_rate,activity\n1,60,Active\n2,70,Sedentary\n"
+    at = AppTest.from_file(APP_PATH, default_timeout=30)
+    at.run()
+    at.file_uploader[0].set_value(("fit.csv", no_dates, "text/csv"))
+    at.run()
+    next(b for b in at.button if b.label == "Build config").click()
+    at.run()
+
+    assert not at.exception
+    assert any("not as dates" in c.value for c in at.caption)
+    freshness = next(c for c in at.checkbox if c.key == "rule_max_date_age_enabled")
+    assert freshness.value is False

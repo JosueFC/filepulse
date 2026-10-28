@@ -14,6 +14,7 @@ First release meant for real use.
 ### Changed
 - Errors on unreadable files are specific and actionable (for example, how to re-save an Excel file as UTF-8). Files containing NUL bytes are rejected as not being text.
 - Infinite values are left out of profile statistics and drift checks; a blank segment reads "(blank)".
+- The date column now defaults to the first column that actually holds dates, the page warns when the chosen column is not dates, and the date-freshness rule is no longer switched on by default for a file without dates (found while testing the hosted app on a file with no date column).
 - Removed the unused `scikit-learn` dependency; raised the declared minimum Streamlit to 1.60.
 
 ## 0.4 (`v0.4-reporting`)
