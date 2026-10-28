@@ -129,6 +129,23 @@ Right after building the config, confirm you see:
    (red) — confirming severity actually changes the rendered status, not
    just a label.
 
+## 8. Compare to baseline
+
+1. With a valid config built, scroll below the rule results to **Compare
+   to baseline** and upload an earlier/different version of the CSV
+   (e.g. delete some rows, change a value's type, add a new region).
+2. **Expect**: "Compare to baseline" button appears; before clicking, no
+   report is shown.
+3. Click it. **Expect**: counts for Findings / Failures / Checks clean,
+   then a "Drift report" with red FAIL banners first (removed columns,
+   type changes), yellow WARNINGs next, green PASS banners last. A
+   metric-driven change shows a line like "71% of the decline in revenue
+   ... came from region=West".
+4. Change a threshold under **Drift thresholds**, click the button again.
+   **Expect**: the report updates.
+5. Remove the baseline file. **Expect**: report disappears and the
+   "Waiting for a baseline" message returns.
+
 ## What automated tests already cover
 
 If you just want to confirm nothing's broken after a change, `pytest` and

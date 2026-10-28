@@ -19,5 +19,5 @@ def quote_ident(name: str) -> str:
 def execute_and_map(con: duckdb.DuckDBPyConnection, sql: str) -> dict[str, object]:
     """Run a single-row query and return {column_alias: value}."""
     cursor = con.execute(sql)
-    row = cursor.fetchone()
+    row = cursor.fetchall()[0]  # drain fully so the connection can be reused
     return dict(zip((d[0] for d in cursor.description), row, strict=True))

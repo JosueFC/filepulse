@@ -285,6 +285,48 @@ and re-uploaded by the user exactly like a dataset config. There is still
 no database-backed persistence for rules, same as for dataset projects —
 see README's "Known Limitations."
 
+## 5. Drift detection: one pipeline, one result shape
+
+Day 12-15 added individual drift checks (`app/core/drift/`): schema, null
+rate, volume, cardinality, distribution (KS test with an effect-size
+guard, ADR-0003) and segment contribution. Day 16 puts them behind one call:
+
+```python
+findings = run_drift_checks(baseline_df, current_df, project, DriftConfig())
+```
+
+`app/core/drift/pipeline.py` profiles both datasets, runs the checks and
+returns a flat `list[DriftFinding]`.
+
+### 5.1 One result shape for rules *and* drift
+
+`app/core/findings.py` defines `CheckStatus` (pass / warning / fail) and a
+base dataclass `Finding` (status, explanation, observed/expected strings,
+column). `RuleResult` and `DriftFinding` subclass it and add only what is
+specific to them (`rule_id`/`offending_row_count`/`rule_type`/`severity`
+vs. `finding_id`/`drift_type`). `RuleStatus` remains as an alias of
+`CheckStatus`. The UI renders both through `app/ui/findings_view.py`, so
+there is a single place that decides what a verdict looks like.
+
+### 5.2 Pipeline conventions
+
+- Each check emits one finding per drifted item; a clean check emits one
+  PASS finding. A check that cannot apply (no dimensions / metrics
+  configured) emits nothing.
+- Severity policy: removed columns and type changes are FAIL; everything
+  else that drifted is WARNING.
+- Segment contribution explains a metric only when there is something to
+  explain: for metrics whose distribution drifted, or for every metric if
+  row volume drifted.
+- Columns the project names but a dataset lacks do not crash profiling
+  (`_profile_tolerantly`); they surface as schema findings.
+
+### 5.3 UI
+
+`app/ui/compare.py` adds the "Compare to baseline" section beneath the
+rule results: the loaded file is *current*, the user uploads the
+baseline, and the unified report is stored in `st.session_state`.
+
 ## Where this stands at `v0.2-rules-engine`
 
 - File upload with schema inference: done (`ingestion.py`, `ui/upload.py`).

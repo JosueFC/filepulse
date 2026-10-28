@@ -15,7 +15,9 @@ What works today, end to end, in the Streamlit UI:
 - **Profile the dataset via DuckDB** — row/column counts, per-column null and distinct stats, mean/std/min/max for metric columns, primary-key duplicate counts, and date-column min/max, with the underlying SQL visible in the UI (`app/core/profiler.py`).
 - **Run configurable data quality rules** — all 8 rule types (uniqueness, not-null, min/max-style value checks, date freshness, null-rate thresholds, column presence, expected type, row count range) can be enabled, adjusted, and run against the file, rendering Pass/Warning/Fail results with an explanation and, where relevant, an offending row count and observed-vs-expected values (`app/core/rules/`). Rule configuration exports/imports as JSON, same pattern as the dataset config.
 
-Not yet built: a report exporter, drift detection, anomaly scoring, multi-file support, and any real persistence layer (configs are JSON-file round-trips today, not database-backed — see "Known Limitations" below). See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for how the pieces fit together, why DuckDB does the analytical work instead of pandas, and how the rules engine's registry pattern works. See [`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md) for a step-by-step guide to adding a new rule type.
+- **Compare to a baseline** — upload an earlier version of the file and run the whole drift suite in one call (schema, null-rate, row-volume, cardinality, and distribution drift, plus a segment breakdown of *where* a metric moved), shown as one report in the same Pass/Warning/Fail shape as rule results (`app/core/drift/`, `app/core/findings.py`).
+
+Not yet built: a report exporter, anomaly scoring, multi-file support, and any real persistence layer (configs are JSON-file round-trips today, not database-backed — see "Known Limitations" below). See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for how the pieces fit together, why DuckDB does the analytical work instead of pandas, and how the rules engine's registry pattern works. See [`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md) for a step-by-step guide to adding a new rule type.
 
 ## Setup
 
@@ -54,10 +56,14 @@ filepulse/
 │   │   ├── config.py        # Dataset project (column role) configuration
 │   │   ├── profiler.py      # DuckDB-backed profiling
 │   │   ├── sql_utils.py     # Shared SQL helpers
+│   │   ├── findings.py      # Shared Finding base for rule + drift results
+│   │   ├── drift/            # Drift checks + one-call pipeline (pipeline.py)
 │   │   └── rules/            # Data quality rules: schema, engine, results
 │   └── ui/            # Streamlit pages and components. Thin layer
 │       ├── home.py          # that calls into `core` and renders results.
-│       └── upload.py         # Upload -> configure -> profile -> rules flow
+│       ├── upload.py         # Upload -> configure -> profile -> rules flow
+│       ├── compare.py        # "Compare to baseline" drift section
+│       └── findings_view.py  # Shared Finding rendering
 ├── tests/             # Pytest suite. Covers `core` primarily;
 │                      # UI code has its own AppTest-driven test file.
 ├── docs/

@@ -22,7 +22,6 @@ from app.core.config import (
 from app.core.ingestion import IngestionError, load_csv, schema_to_dataframe
 from app.core.profiler import profile_dataset
 from app.core.rules.engine import RuleEngineError, evaluate_rules
-from app.core.rules.result import RuleStatus
 from app.core.rules.schema import (
     EXPECTED_DATA_TYPES,
     RuleConfigError,
@@ -32,6 +31,8 @@ from app.core.rules.schema import (
     rules_from_json,
     rules_to_json,
 )
+from app.ui.compare import DRIFT_FINDINGS_KEY, render_compare_to_baseline
+from app.ui.findings_view import render_finding
 
 st.set_page_config(page_title="FilePulse — Upload", page_icon="📤", layout="wide")
 
@@ -70,11 +71,12 @@ _DEFAULT_ENABLED_RULE_TYPES = frozenset(
     }
 )
 
-_STATUS_RENDERERS = {
-    RuleStatus.PASS: st.success,
-    RuleStatus.WARNING: st.warning,
-    RuleStatus.FAIL: st.error,
-}
+
+def _clear_results() -> None:
+    """Drop every stored run (rules and drift): they belong to a specific
+    file + config, and either changing invalidates them."""
+    st.session_state.pop("rule_results", None)
+    st.session_state.pop(DRIFT_FINDINGS_KEY, None)
 
 
 def _default_column_for_rule_type(rule_type: RuleType, project: DatasetProject) -> str | None:
@@ -317,11 +319,11 @@ else:
             except ConfigError as exc:
                 st.error(f"Invalid configuration: {exc}")
                 st.session_state.pop("dataset_project", None)
-                st.session_state.pop("rule_results", None)
+                _clear_results()
             else:
                 st.session_state["dataset_project"] = project
                 # A freshly (re)built config invalidates any earlier rule run.
-                st.session_state.pop("rule_results", None)
+                _clear_results()
 
         # Everything below reads the config back out of session_state rather
         # than staying nested inside the "Build config" button's own
@@ -341,7 +343,7 @@ else:
                 # different CSV was uploaded in the meantime). Drop it
                 # rather than show a mismatched config.
                 st.session_state.pop("dataset_project", None)
-                st.session_state.pop("rule_results", None)
+                _clear_results()
                 project = None
 
         if project is not None:
@@ -538,13 +540,10 @@ else:
             if stored_results:
                 st.subheader("Rule results")
                 for result in stored_results:
-                    renderer = _STATUS_RENDERERS[result.status]
-                    details = []
+                    extra = []
                     if result.offending_row_count is not None:
-                        details.append(f"{result.offending_row_count} offending row(s)")
-                    if result.observed_value is not None and result.expected_value is not None:
-                        details.append(
-                            f"observed: {result.observed_value}, expected: {result.expected_value}"
-                        )
-                    suffix = f" ({'; '.join(details)})" if details else ""
-                    renderer(f"**{result.status.value.upper()}** — {result.explanation}{suffix}")
+                        extra.append(f"{result.offending_row_count} offending row(s)")
+                    render_finding(result, extra_details=extra)
+
+            st.divider()
+            render_compare_to_baseline(df, project)

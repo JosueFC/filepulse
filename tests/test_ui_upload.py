@@ -176,3 +176,45 @@ def test_importing_a_saved_rule_config_updates_widget_state():
 
     severity_sb = next(sb for sb in at.selectbox if sb.key == "rule_min_value_severity")
     assert severity_sb.value.value == "warning"
+
+
+# --- Compare to baseline (Day 16) --------------------------------------------
+
+BASELINE_CSV = b"""order_id,order_date,region,product,revenue,units
+1,2024-01-15,West,Widget,100.50,3
+2,2024-01-16,East,Gadget,200.00,5
+3,2024-01-17,West,Widget,150.25,4
+3,2024-01-18,West,Widget,999.00,1
+5,2024-01-19,North,Widget,50.00,2
+6,2024-01-20,North,Gadget,60.00,2
+7,2024-01-21,East,Gadget,70.00,2
+8,2024-01-22,West,Widget,80.00,2
+"""
+
+
+def _uploader(at: AppTest, label: str):
+    return next(u for u in at.file_uploader if u.label == label)
+
+
+def test_compare_section_appears_once_a_config_is_built():
+    at = _upload_and_configure(AppTest.from_file(APP_PATH))
+
+    assert not at.exception
+    assert any(u.label == "Baseline CSV" for u in at.file_uploader)
+    assert any("Waiting for a baseline" in i.value for i in at.info)
+
+
+def test_compare_to_baseline_shows_unified_drift_report():
+    at = _upload_and_configure(AppTest.from_file(APP_PATH))
+
+    _uploader(at, "Baseline CSV").set_value(("baseline.csv", BASELINE_CSV, "text/csv"))
+    at.run(timeout=20)
+    next(b for b in at.button if b.label == "Compare to baseline").click()
+    at.run(timeout=20)
+
+    assert not at.exception
+    texts = [w.value for w in at.warning] + [e.value for e in at.error]
+    # 8 baseline rows -> 4 current rows is a -50% volume change.
+    assert any("Row count went from 8 to 4" in t for t in texts)
+    assert any(s.value.startswith("**PASS**") for s in at.success)
+    assert any(m.label == "Findings" for m in at.metric)

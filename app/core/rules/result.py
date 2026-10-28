@@ -12,21 +12,17 @@ Pure Python — no Streamlit imports. See docs/adr/0001.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from enum import Enum
 
+from app.core.findings import CheckStatus, Finding
 from app.core.rules.schema import RuleSeverity, RuleType
 
-
-class RuleStatus(str, Enum):
-    """The outcome of evaluating one rule against a dataset."""
-
-    PASS = "pass"
-    WARNING = "warning"
-    FAIL = "fail"
+# RuleStatus is the same enum as CheckStatus (shared with drift findings,
+# Day 16); the old name stays so existing imports keep working.
+RuleStatus = CheckStatus
 
 
-@dataclass(frozen=True)
-class RuleResult:
+@dataclass(frozen=True, kw_only=True)
+class RuleResult(Finding):
     """The outcome of evaluating one RuleDefinition against a dataset.
 
     `rule_id`, `status`, `explanation`, `offending_row_count`,
@@ -51,11 +47,6 @@ class RuleResult:
     """
 
     rule_id: str
-    status: RuleStatus
-    explanation: str
     offending_row_count: int | None = None
-    observed_value: str | None = None
-    expected_value: str | None = None
     rule_type: RuleType | None = None
-    column_name: str | None = None
     severity: RuleSeverity | None = None
