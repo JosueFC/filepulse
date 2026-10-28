@@ -6,7 +6,7 @@
 
 FilePulse is a small web app for people who receive a data file every week or month and need to know whether they can trust it. It checks the file against rules you choose, compares it with the previous version, and produces one report: a verdict, the problems listed first in everyday words, and the technical detail tucked away for whoever wants it. The report downloads as a single HTML file you can send to a client.
 
-**Live app:** _add the Streamlit Community Cloud URL here after deploying (see "Deploying")._
+**Live app:** https://filepulse.streamlit.app/
 
 ## What it does
 

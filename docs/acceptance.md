@@ -10,7 +10,7 @@ from a person, not code). Update the Open rows before tagging `v1.0-mvp`.
 | 2 | At least 8 rule types run correctly on a real messy dataset, no false crashes | Met, with caveat |
 | 3 | Drift flags one seeded change per category (schema, null-rate, cardinality, volume, distribution) | Met, with caveat |
 | 4 | Non-technical reviewer understands the exported report unaided | **Open** |
-| 5 | App live at a public Streamlit Community Cloud URL | **Open** (URL to record below) |
+| 5 | App live at a public Streamlit Community Cloud URL | Met once the check below is ticked |
 
 ## 1. Full report without touching code
 
@@ -64,10 +64,13 @@ app with the sample files in `tests/data/`) and ask:
 
 Reviewer: ______  Date: ______  Outcome: ______
 
-## 5. Public URL (Open)
+## 5. Public URL
 
-Live URL: ______  Verified on: ______  (upload a pair, run rules, compare,
-download the HTML report).
+Live URL: https://filepulse.streamlit.app/
+
+Verified from a logged-out browser (private window) on: ______
+(upload `tests/data/sales_baseline.csv` and `sales_problem.csv`, run rules,
+compare, download the HTML report).
 
 ## Deviations from the SOW
 
