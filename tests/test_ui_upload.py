@@ -474,3 +474,14 @@ def test_report_leaves_out_results_that_are_out_of_date():
     text = _all_text(at)
     assert "No checks have been run yet." in text
     assert "left out of this report" in text
+
+
+def test_report_download_button_appears_once_something_has_run():
+    at = _upload_and_configure(AppTest.from_file(APP_PATH))
+    assert not any(d.label == "Download report (HTML)" for d in at.download_button)
+
+    next(b for b in at.button if b.label == "Run rules").click()
+    at.run(timeout=20)
+
+    assert not at.exception
+    assert any(d.label == "Download report (HTML)" for d in at.download_button)

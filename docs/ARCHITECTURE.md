@@ -465,8 +465,12 @@ kept and marked "not run" rather than dropped, so absence is never mistaken for 
 pass. `app/ui/report.py` only lays this out: verdict and counts first, what needs
 attention next, passed checks and the technical numbers collapsed. The same
 `Report` is what the HTML export (Day 21) renders, so the screen and the export
-cannot say different things. Rule and drift label dictionaries live in
-`report.py` and are shared with the other views.
+cannot say different things. `app/core/report_export.py` turns the same `Report` into one self-contained HTML
+file (inline CSS, no scripts or external resources, every data-derived string
+escaped); `tests/test_report_export.py` builds a report from fixture data through
+the real rules engine and drift pipeline and asserts the key content is present.
+Rule and drift label dictionaries live in `report.py` and are shared with the
+other views.
 
 Only results that still match the file on screen enter the report (section 5.6);
 stale ones are left out with a visible note.

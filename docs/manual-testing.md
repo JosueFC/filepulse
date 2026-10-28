@@ -175,3 +175,10 @@ visual/UX confirmation and anything requiring a real browser session.
 2. Run the rules and compare against a baseline: one verdict banner, three counts, problems listed first in plain words, "Passed checks" collapsed, technical numbers in small grey text.
 3. Hand the screen to someone who has not seen FilePulse: can they say what is wrong, and what changed, without help? That is the definition of done for this screen.
 4. Change a rule or a threshold: the report drops the stale part and says so.
+
+## Day 21: the export
+
+1. Run rules (and optionally a comparison), click **Download report (HTML)**.
+2. Open the downloaded file by double-clicking it, outside the app, with no internet: it should look like the on-screen report (verdict, counts, problems first).
+3. Expand "Passed checks"; try your browser's Print to PDF.
+4. A CSV whose region value is `<b>x</b>` must appear as literal text in the file.

@@ -83,6 +83,10 @@ filepulse/
 
 The `core` / `ui` split is the load-bearing architectural choice — see [ADR-0001](docs/adr/0001-separate-core-from-ui.md) for the reasoning.
 
+## Report export
+
+The report can be downloaded as a single **HTML file** (the "Download report (HTML)" button under the verdict). Decision: HTML rather than PDF. It needs no extra libraries, opens offline in any browser, contains no scripts or external resources, escapes every value that came from the data, and the browser's *Print to PDF* gives a PDF when one is needed. The SOW's open question (HTML or PDF) is therefore settled as HTML; a native PDF export is not planned for the MVP.
+
 ## Known Limitations
 
 - **Rule and drift results are tied to their inputs.** Changing the file, config, rules, baseline or thresholds marks a shown result "out of date" until it is re-run.
