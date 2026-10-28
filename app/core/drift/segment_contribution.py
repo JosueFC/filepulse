@@ -71,6 +71,18 @@ class SegmentContribution:
     current_value: float
     change: float
     contribution_pct: float
+    # What the segment's change would have been had it moved exactly like the
+    # overall total (baseline_value * overall growth), and how far its actual
+    # change is from that. A segment that merely grew with everything else has
+    # `excess_change` near 0 even if its raw `change` is the biggest. The
+    # excess values of all segments sum to 0 (review finding F4).
+    expected_change: float = 0.0
+    excess_change: float = 0.0
+
+    @property
+    def change_pct(self) -> float | None:
+        """This segment's own growth rate; None for a segment with no baseline."""
+        return self.change / self.baseline_value if self.baseline_value != 0 else None
 
 
 @dataclass(frozen=True)
@@ -98,6 +110,26 @@ class SegmentContributionResult:
     total_change: float
     segments: tuple[SegmentContribution, ...]
     gross_movement: float = 0.0
+
+    @property
+    def overall_change_pct(self) -> float | None:
+        """Growth of the whole metric; None when the baseline total is 0."""
+        return self.total_change / self.total_baseline if self.total_baseline != 0 else None
+
+    @property
+    def top_excess_segment(self) -> SegmentContribution | None:
+        """The segment whose movement differs most from the overall trend
+        (largest |excess_change|), or None if nothing differs."""
+        if not self.segments:
+            return None
+        best = min(
+            self.segments,
+            key=lambda s: (
+                -round(abs(s.excess_change), 9),
+                tuple("" if v is None else v for _, v in s.segment),
+            ),
+        )
+        return best if round(abs(best.excess_change), 9) > 0 else None
 
     @property
     def is_redistribution(self) -> bool:
@@ -169,6 +201,7 @@ def analyze_segment_contribution(
     if abs(total_change) <= 1e-9 * max(gross_movement, 1.0):
         total_change = 0.0  # float noise, not a real change
 
+    growth = (total_change / total_baseline) if total_baseline != 0 else 0.0
     segments = [
         SegmentContribution(
             segment=key,
@@ -176,6 +209,8 @@ def analyze_segment_contribution(
             current_value=c,
             change=change,
             contribution_pct=(change / total_change) if total_change != 0 else 0.0,
+            expected_change=b * growth,
+            excess_change=change - b * growth,
         )
         for key, b, c, change in raw
     ]

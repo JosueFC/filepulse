@@ -85,8 +85,6 @@ The `core` / `ui` split is the load-bearing architectural choice — see [ADR-00
 
 ## Known Limitations
 
-- **One rule per rule type in the UI.** A saved rule file with several rules of one type loads only the first and says so; the engine itself handles any number.
-- **Segment shares are shares of the raw change.** When the total moves, a segment that merely grew with the total is credited for it (see `docs/review-response-v0.3.md`).
 - **Rule and drift results are tied to their inputs.** Changing the file, config, rules, baseline or thresholds marks a shown result "out of date" until it is re-run.
 - **Baselines are not stored.** "Compare to baseline" needs the earlier file re-uploaded each session; there is no history of past runs or saved baselines (same stand-in situation as configs).
 - **Drift is blind to small, localized shifts.** A change confined to a small segment (a few percent of rows) is inside normal aggregate noise, so the distribution and volume checks do not see it; the Day 17 validation measured this (`docs/validation-log.md`, finding F4). Per-segment drift detection is future work.

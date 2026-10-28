@@ -87,6 +87,8 @@ def test_revenue_drop_in_one_segment_is_flagged_and_attributed():
     assert contribution.status == CheckStatus.WARNING
     assert contribution.explanation == (
         "60% of the decline in rev (2,000.00 → 1,400.00) came from store=B, cat=X."
+        " Adjusted for the overall trend (-30.0%), the most unusual mover is "
+        "store=B, cat=X (-60.0%, -180.00 beyond its proportional share)."
     )
     assert contribution.observed_value == "+60.0% (-360.00)"
     assert contribution.expected_value == "total change -600.00"
@@ -110,6 +112,8 @@ def test_volume_drift_triggers_contribution_for_every_metric():
     assert by_id["distribution::pass"].status == CheckStatus.PASS
     assert by_id["segment_contribution:rev"].explanation == (
         "100% of the increase in rev (2,000.00 → 3,000.00) came from store=A, cat=X."
+        " Adjusted for the overall trend (+50.0%), the most unusual mover is "
+        "store=A, cat=X (+200.0%, +750.00 beyond its proportional share)."
     )
 
 
@@ -199,3 +203,20 @@ def test_invalid_threshold_raises_the_underlying_check_error():
 
     with pytest.raises(NullDriftError):
         run_drift_checks(df, df, PROJECT, DriftConfig(null_rate_threshold=2.0))
+
+
+def test_large_segment_moving_with_the_trend_is_not_blamed():
+    """F4: store A is biggest in raw terms but grows in step with the total;
+    the finding must say so and name the segment that is actually unusual."""
+    baseline = _frame([("A", "X", 10.0)] * 100 + [("B", "X", 10.0)] * 10 + [("C", "X", 10.0)] * 10)
+    # Total 1,200 -> 1,440 (+20%). A 1000 -> 1195, B 100 -> 100, C 100 -> 145.
+    current = _frame([("A", "X", 11.95)] * 100 + [("B", "X", 10.0)] * 10 + [("C", "X", 14.5)] * 10)
+
+    findings = run_drift_checks(baseline, current, PROJECT, DriftConfig(volume_threshold=5.0))
+    explanation = _by_id(findings)["segment_contribution:rev"].explanation
+
+    assert "came from store=A, cat=X." in explanation
+    assert (
+        "store=A, cat=X is moving in line with the overall trend (+19.5% vs +20.0%)" in explanation
+    )
+    assert "the most unusual mover is store=C, cat=X (+45.0%, +25.00 beyond" in explanation

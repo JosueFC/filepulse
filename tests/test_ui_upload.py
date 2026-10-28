@@ -242,25 +242,65 @@ def test_edits_after_an_import_are_not_overwritten_on_the_next_rerun():
     assert next(n for n in at.number_input if n.key == "rule_min_value_min_value").value == 75.0
 
 
-def test_importing_two_rules_of_one_type_warns():
-    """Review M-5: the UI has one slot per rule type."""
+def test_importing_two_rules_of_one_type_loads_and_runs_both():
+    """Review M-5 / SOW 2.4: several rules of one type, e.g. not-null on the
+    key and on a dimension, must all be editable and all run."""
     at = _upload_and_configure(AppTest.from_file(APP_PATH))
-    rule = {
-        "column_name": "revenue",
-        "rule_type": "min_value",
-        "parameters": {"min_value": 1},
-        "severity": "error",
-    }
+    rule = {"parameters": {}, "severity": "error", "rule_type": "not_null"}
     _import_rules(
         at,
         [
-            {**rule, "rule_id": "min_value__revenue"},
-            {**rule, "column_name": "units", "rule_id": "min_value__units"},
+            {**rule, "rule_id": "not_null__order_id", "column_name": "order_id"},
+            {**rule, "rule_id": "not_null__region", "column_name": "region"},
         ],
     )
 
     assert not at.exception
-    assert any("Only one Minimum value rule" in w.value for w in at.warning)
+    assert any("Loaded 2 rule(s)" in s.value for s in at.success)
+    columns = {
+        sb.key: sb.value for sb in at.selectbox if (sb.key or "").startswith("rule_not_null")
+    }
+    assert columns["rule_not_null_column"] == "order_id"
+    assert columns["rule_not_null_s1_column"] == "region"
+
+    next(b for b in at.button if b.label == "Run rules").click()
+    at.run(timeout=20)
+    text = _rendered(at)
+    assert "Column 'order\\_id' has no null" in text
+    assert "Column 'region' has no null" in text
+
+
+def test_add_and_remove_a_rule_of_the_same_type():
+    at = _upload_and_configure(AppTest.from_file(APP_PATH))
+    assert not any(sb.key == "rule_not_null_s1_column" for sb in at.selectbox)
+
+    next(b for b in at.button if b.key == "add_not_null").click()
+    at.run(timeout=20)
+
+    assert not at.exception
+    first = next(sb for sb in at.selectbox if sb.key == "rule_not_null_column")
+    second = next(sb for sb in at.selectbox if sb.key == "rule_not_null_s1_column")
+    assert second.value != first.value  # a new rule starts on an unused column
+
+    next(b for b in at.button if b.key == "rule_not_null_s1_remove").click()
+    at.run(timeout=20)
+
+    assert not at.exception
+    assert not any(sb.key == "rule_not_null_s1_column" for sb in at.selectbox)
+
+
+def test_two_identical_rules_get_distinct_rule_ids():
+    at = _upload_and_configure(AppTest.from_file(APP_PATH))
+    next(b for b in at.button if b.key == "add_not_null").click()
+    at.run(timeout=20)
+    second = next(sb for sb in at.selectbox if sb.key == "rule_not_null_s1_column")
+    second.set_value(next(sb for sb in at.selectbox if sb.key == "rule_not_null_column").value)
+    at.run(timeout=20)
+
+    assert not at.exception
+    next(b for b in at.button if b.label == "Run rules").click()
+    at.run(timeout=20)
+    assert not at.exception
 
 
 def test_small_null_rate_threshold_survives_import_without_rounding_to_zero():

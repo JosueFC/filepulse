@@ -263,3 +263,55 @@ def test_result_carries_metric_and_dimension_column_names():
 
     assert result.metric_column == "revenue"
     assert result.dimension_columns == ("region",)
+
+
+# --- Excess over the overall trend (review finding F4) ----------------------
+
+
+def _trend_frames():
+    # Baseline: A=1000, B=100, C=100 (total 1,200). Current total 1,440 = +20%.
+    #   A 1000 -> 1195 (+195): expected +200 (20% of 1000), excess -5
+    #   B  100 ->  100 (  +0): expected  +20,               excess -20
+    #   C  100 ->  145 ( +45): expected  +20,               excess +25
+    baseline = pd.DataFrame({"seg": ["A", "B", "C"], "rev": [1000, 100, 100]})
+    current = pd.DataFrame({"seg": ["A", "B", "C"], "rev": [1195, 100, 145]})
+    return baseline, current
+
+
+def test_excess_change_separates_unusual_from_merely_large():
+    baseline, current = _trend_frames()
+
+    result = analyze_segment_contribution(baseline, current, "rev", ["seg"])
+    by_seg = {s.segment[0][1]: s for s in result.segments}
+
+    assert result.overall_change_pct == pytest.approx(0.20)
+    assert by_seg["A"].expected_change == pytest.approx(200.0)
+    assert by_seg["A"].excess_change == pytest.approx(-5.0)
+    assert by_seg["B"].excess_change == pytest.approx(-20.0)
+    assert by_seg["C"].excess_change == pytest.approx(25.0)
+    # By raw change A dominates; by excess, C is the unusual one.
+    assert result.top_segment.segment == (("seg", "A"),)
+    assert result.top_excess_segment.segment == (("seg", "C"),)
+    # The trend explains exactly the total; excesses cancel out.
+    assert sum(s.expected_change for s in result.segments) == pytest.approx(result.total_change)
+    assert sum(s.excess_change for s in result.segments) == pytest.approx(0.0, abs=1e-9)
+
+
+def test_segment_without_baseline_has_no_growth_rate():
+    baseline = pd.DataFrame({"seg": ["A"], "rev": [100]})
+    current = pd.DataFrame({"seg": ["A", "NEW"], "rev": [100, 50]})
+
+    result = analyze_segment_contribution(baseline, current, "rev", ["seg"])
+    by_seg = {s.segment[0][1]: s for s in result.segments}
+
+    assert by_seg["NEW"].change_pct is None
+    assert by_seg["A"].change_pct == pytest.approx(0.0)
+
+
+def test_no_baseline_total_means_no_trend_adjustment():
+    baseline = pd.DataFrame({"seg": ["A"], "rev": [0]})
+    current = pd.DataFrame({"seg": ["A"], "rev": [50]})
+
+    result = analyze_segment_contribution(baseline, current, "rev", ["seg"])
+
+    assert result.overall_change_pct is None

@@ -413,9 +413,14 @@ values). When the net change is negligible next to the gross movement
 reported as "redistributed between segments with almost no net change" rather
 than as percentages of a near-zero denominator (review H-3).
 
-Known limitation: when the total moves, shares are still shares of the *raw*
-change, so a segment that merely grew with the total is credited for it. An
-"excess over proportional change" decomposition is planned but not built.
+Raw shares answer "where did the change happen?", not "what is unusual?": a
+large segment that grew in step with the total tops the ranking just by being
+large. So each segment also carries `expected_change` (its baseline times the
+overall growth rate) and `excess_change` (actual minus expected; the excesses of
+all segments sum to 0). The finding's second sentence names the segment with
+the largest excess, and says so when the raw top segment is merely "moving in
+line with the overall trend". A segment with no baseline has no growth rate and
+is described as a new segment; with a zero baseline total no adjustment is made.
 
 The pipeline runs it only where it explains something: for each metric whose
 distribution drifted, and for every metric when row volume drifted.

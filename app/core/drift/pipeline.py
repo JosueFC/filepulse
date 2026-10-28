@@ -462,6 +462,37 @@ def _segment_change_list(result: SegmentContributionResult, count: int = 2) -> s
     return ", ".join(f"{_segment_label(m.segment)} ({m.change:+,.2f})" for m in movers)
 
 
+def _growth_text(segment) -> str:
+    pct = segment.change_pct
+    return "new segment" if pct is None else f"{pct:+.1%}"
+
+
+def _trend_adjustment(result: SegmentContributionResult, top) -> str:
+    """Second sentence: separate "big" from "unusual".
+
+    The raw share says where the change *happened*; a large segment can top
+    it just by moving with the total. This sentence names the segment whose
+    movement differs most from the overall trend (its "excess" change), so a
+    reader is not told a segment is to blame when it simply grew in step with
+    everything else (review finding F4).
+    """
+    overall = result.overall_change_pct
+    driver = result.top_excess_segment
+    if overall is None or driver is None:
+        return ""
+    driver_text = (
+        f"{_segment_label(driver.segment)} ({_growth_text(driver)}, "
+        f"{driver.excess_change:+,.2f} beyond its proportional share)"
+    )
+    top_is_in_step = abs(top.excess_change) <= 0.1 * abs(top.change)
+    if top_is_in_step and driver.segment != top.segment:
+        return (
+            f" {_segment_label(top.segment)} is moving in line with the overall trend "
+            f"({_growth_text(top)} vs {overall:+.1%}); the most unusual mover is {driver_text}."
+        )
+    return f" Adjusted for the overall trend ({overall:+.1%}), the most unusual mover is {driver_text}."
+
+
 def _contribution_finding(result: SegmentContributionResult) -> DriftFinding:
     top = result.top_segment
     metric = result.metric_column
@@ -497,6 +528,7 @@ def _contribution_finding(result: SegmentContributionResult) -> DriftFinding:
             f"{label} moved against the overall {direction} in {metric} "
             f"({top.change:+,.2f}), offsetting {pct} of it."
         )
+    explanation += _trend_adjustment(result, top)
     return DriftFinding(
         finding_id=f"segment_contribution:{metric}",
         drift_type=DriftType.SEGMENT_CONTRIBUTION,

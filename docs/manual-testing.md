@@ -165,3 +165,6 @@ visual/UX confirmation and anything requiring a real browser session.
 3. Import a rule configuration, edit a value (e.g. the minimum), then touch another widget: your edit must stay.
 4. Import a rule file naming a column the CSV lacks: a warning names the column; nothing is silently re-pointed.
 5. Use a CSV whose region value is `**x** $y$ [a](b)`: the report shows it literally.
+6. In the rule editor open "Not null", click **Add another not null rule**: a second rule appears on an unused column. Run the rules: both results show. **Remove this rule** deletes it.
+7. Save the rule configuration with two not-null rules, re-import it: both load.
+8. Run a comparison where one big segment grows with the total: the finding says it is "moving in line with the overall trend" and names the most unusual mover.

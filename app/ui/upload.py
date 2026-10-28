@@ -224,15 +224,14 @@ _RULE_PARAM_WIDGETS: dict[RuleType, Callable[[str, dict, bool], dict]] = {
 
 def _usable_imported_rules(
     imported_rules: list[RuleDefinition], column_names: list[str]
-) -> tuple[dict[RuleType, RuleDefinition], list[str]]:
-    """Pick at most one imported rule per type, and say what was left out.
+) -> tuple[dict[RuleType, list[RuleDefinition]], list[str]]:
+    """Group imported rules by type, and say what was left out.
 
     Returns (rules by type, warnings). Rules naming a column that is not in
-    this file are skipped (H-5: seeding a selectbox with a value that is not
-    among its options raises). The UI has one slot per rule type, so when
-    the file holds several rules of one type only the first is shown (M-5).
+    this file are skipped with a warning (H-5: seeding a selectbox with a
+    value that is not among its options silently re-points the rule).
     """
-    usable: dict[RuleType, RuleDefinition] = {}
+    usable: dict[RuleType, list[RuleDefinition]] = {}
     warnings: list[str] = []
     for rule in imported_rules:
         if rule.column_name is not None and rule.column_name not in column_names:
@@ -240,32 +239,78 @@ def _usable_imported_rules(
                 f"Skipped {RULE_TYPE_LABELS[rule.rule_type]} rule for column "
                 f"'{rule.column_name}': that column is not in this file."
             )
-        elif rule.rule_type in usable:
-            warnings.append(
-                f"Only one {RULE_TYPE_LABELS[rule.rule_type]} rule can be edited here; "
-                f"the extra rule for '{rule.column_name or 'dataset'}' was not loaded."
-            )
         else:
-            usable[rule.rule_type] = rule
+            usable.setdefault(rule.rule_type, []).append(rule)
     return usable, warnings
 
 
-def _seed_rule_widget_state_from_import(imported_by_type: dict[RuleType, RuleDefinition]) -> None:
+# --- Several rules of one type ("slots") ------------------------------------
+#
+# Each rule type has a list of slots; each slot is one rule with its own
+# widgets. Slot 0 keeps the original widget keys (`rule_<type>_...`) so
+# existing keys and saved sessions keep working; later slots use
+# `rule_<type>_s<n>_...`. Slot numbers only ever grow, so a removed slot's
+# leftover widget state is never picked up by a later one.
+
+
+def _slots_key(rule_type: RuleType) -> str:
+    return f"rule_slots_{rule_type.value}"
+
+
+def _next_slot_key(rule_type: RuleType) -> str:
+    return f"rule_next_slot_{rule_type.value}"
+
+
+def _slot_prefix(rule_type: RuleType, slot: int) -> str:
+    base = f"rule_{rule_type.value}"
+    return base if slot == 0 else f"{base}_s{slot}"
+
+
+def _slots(rule_type: RuleType) -> list[int]:
+    st.session_state.setdefault(_slots_key(rule_type), [0])
+    st.session_state.setdefault(_next_slot_key(rule_type), 1)
+    return st.session_state[_slots_key(rule_type)]
+
+
+def _add_slot(rule_type: RuleType, column_names: list[str]) -> None:
+    slots = _slots(rule_type)
+    slot = st.session_state[_next_slot_key(rule_type)]
+    st.session_state[_next_slot_key(rule_type)] = slot + 1
+    prefix = _slot_prefix(rule_type, slot)
+    used = {st.session_state.get(f"{_slot_prefix(rule_type, s)}_column") for s in slots}
+    unused = [c for c in column_names if c not in used]
+    st.session_state[f"{prefix}_enabled"] = True
+    st.session_state[f"{prefix}_column"] = (unused or column_names)[0]
+    slots.append(slot)
+
+
+def _remove_slot(rule_type: RuleType, slot: int) -> None:
+    st.session_state[_slots_key(rule_type)] = [s for s in _slots(rule_type) if s != slot]
+
+
+def _seed_rule_widget_state_from_import(
+    imported_by_type: dict[RuleType, list[RuleDefinition]],
+) -> None:
     """Write imported rule values directly into session_state so they take
     effect even if the rule widgets already exist from an earlier render.
     Called once per distinct imported file (M-4), never on later reruns.
     """
     for rule_type in RuleType:
-        key_prefix = f"rule_{rule_type.value}"
-        imported_rule = imported_by_type.get(rule_type)
-
-        st.session_state[f"{key_prefix}_enabled"] = imported_rule is not None
-        if imported_rule is None:
+        rules = imported_by_type.get(rule_type, [])
+        if not rules:
+            st.session_state[_slots_key(rule_type)] = [0]
+            st.session_state[_next_slot_key(rule_type)] = 1
+            st.session_state[f"{_slot_prefix(rule_type, 0)}_enabled"] = False
             continue
 
-        if imported_rule.column_name is not None:
-            st.session_state[f"{key_prefix}_column"] = imported_rule.column_name
-        st.session_state[f"{key_prefix}_severity"] = imported_rule.severity
+        st.session_state[_slots_key(rule_type)] = list(range(len(rules)))
+        st.session_state[_next_slot_key(rule_type)] = len(rules)
+        for slot, rule in enumerate(rules):
+            key_prefix = _slot_prefix(rule_type, slot)
+            st.session_state[f"{key_prefix}_enabled"] = True
+            if rule.column_name is not None:
+                st.session_state[f"{key_prefix}_column"] = rule.column_name
+            st.session_state[f"{key_prefix}_severity"] = rule.severity
 
 
 st.title("Upload a CSV")
@@ -471,7 +516,7 @@ else:
                 "here requires touching code."
             )
 
-            imported_by_type: dict[RuleType, RuleDefinition] = {}
+            imported_by_type: dict[RuleType, list[RuleDefinition]] = {}
             just_imported = False
             rules_config_file = st.file_uploader(
                 "Import a saved rule configuration (JSON) — optional",
@@ -490,7 +535,8 @@ else:
                         imported_rules, column_names
                     )
                     st.success(
-                        f"Loaded {len(imported_by_type)} rule(s) from the imported configuration."
+                        f"Loaded {sum(len(v) for v in imported_by_type.values())} rule(s) "
+                        "from the imported configuration."
                     )
                     for warning in import_warnings:
                         st.warning(escape_markdown(warning))
@@ -510,76 +556,98 @@ else:
             active_rules: list[RuleDefinition] = []
             rule_errors: list[str] = []
 
+            used_rule_ids: dict[str, int] = {}
+
             for rule_type in RuleType:
-                imported_rule = imported_by_type.get(rule_type)
                 label = RULE_TYPE_LABELS[rule_type]
-                key_prefix = f"rule_{rule_type.value}"
                 is_dataset_level = rule_type == RuleType.ROW_COUNT_RANGE
                 default_column = _default_column_for_rule_type(rule_type, project)
-
-                # _seed_rule_widget_state_from_import() has already written
-                # the imported enabled/column/severity values into
-                # session_state, if an import happened. setdefault() here
-                # only fills in a value on a truly first-ever render (no
-                # import, widget key not seen before this session) — it's a
-                # no-op whenever something's already been seeded or the
-                # user has interacted with the widget, which is exactly
-                # what avoids simultaneously passing a `value=`/`index=`
-                # argument to an already-keyed widget (Streamlit warns
-                # against that combination).
-                default_enabled = rule_type in _DEFAULT_ENABLED_RULE_TYPES and (
-                    is_dataset_level or default_column is not None
-                )
-                st.session_state.setdefault(f"{key_prefix}_enabled", default_enabled)
+                imported_for_type = imported_by_type.get(rule_type, [])
 
                 with st.expander(label, expanded=False):
-                    enabled = st.checkbox("Enabled", key=f"{key_prefix}_enabled")
-
-                    column_name = None
-                    if not is_dataset_level:
-                        st.session_state.setdefault(
-                            f"{key_prefix}_column", default_column or column_names[0]
+                    slots = list(_slots(rule_type))
+                    for position, slot in enumerate(slots):
+                        key_prefix = _slot_prefix(rule_type, slot)
+                        imported_rule = (
+                            imported_for_type[slot] if slot < len(imported_for_type) else None
                         )
-                        column_name = st.selectbox(
-                            "Column", options=column_names, key=f"{key_prefix}_column"
+                        if len(slots) > 1:
+                            st.markdown(f"**{label} rule {position + 1}**")
+
+                        # Only a truly first-ever render gets a default;
+                        # setdefault is a no-op once the user (or an import)
+                        # has set the value, which also avoids passing a
+                        # `value=`/`index=` to an already-keyed widget.
+                        default_enabled = rule_type in _DEFAULT_ENABLED_RULE_TYPES and (
+                            is_dataset_level or default_column is not None
                         )
+                        st.session_state.setdefault(f"{key_prefix}_enabled", default_enabled)
+                        enabled = st.checkbox("Enabled", key=f"{key_prefix}_enabled")
 
-                    # Imported parameters are forced into the widgets only on
-                    # the run that performed the import; afterwards the
-                    # user's own edits are left alone (M-4).
-                    force = just_imported and imported_rule is not None
-                    param_defaults = dict(imported_rule.parameters) if imported_rule else {}
-                    if (
-                        not imported_rule
-                        and rule_type == RuleType.EXPECTED_DATA_TYPE
-                        and column_name in schema_by_name
-                    ):
-                        # Only the first-ever value: suggest the inferred type,
-                        # then leave the user's choice alone.
-                        param_defaults = {"expected_type": schema_by_name[column_name]}
-                    parameters = _RULE_PARAM_WIDGETS[rule_type](key_prefix, param_defaults, force)
-
-                    st.session_state.setdefault(f"{key_prefix}_severity", RuleSeverity.ERROR)
-                    severity = st.selectbox(
-                        "Severity",
-                        options=list(RuleSeverity),
-                        format_func=lambda s: s.value,
-                        key=f"{key_prefix}_severity",
-                    )
-
-                    if enabled:
-                        try:
-                            active_rules.append(
-                                RuleDefinition(
-                                    rule_id=f"{rule_type.value}__{column_name or 'dataset'}",
-                                    column_name=column_name,
-                                    rule_type=rule_type,
-                                    parameters=parameters,
-                                    severity=severity,
-                                )
+                        column_name = None
+                        if not is_dataset_level:
+                            st.session_state.setdefault(
+                                f"{key_prefix}_column", default_column or column_names[0]
                             )
-                        except ValidationError as exc:
-                            rule_errors.append(f"**{label}**: {exc}")
+                            column_name = st.selectbox(
+                                "Column", options=column_names, key=f"{key_prefix}_column"
+                            )
+
+                        # Imported parameters are forced into the widgets only
+                        # on the run that performed the import (M-4).
+                        force = just_imported and imported_rule is not None
+                        param_defaults = dict(imported_rule.parameters) if imported_rule else {}
+                        if (
+                            not imported_rule
+                            and rule_type == RuleType.EXPECTED_DATA_TYPE
+                            and column_name in schema_by_name
+                        ):
+                            param_defaults = {"expected_type": schema_by_name[column_name]}
+                        parameters = _RULE_PARAM_WIDGETS[rule_type](
+                            key_prefix, param_defaults, force
+                        )
+
+                        st.session_state.setdefault(f"{key_prefix}_severity", RuleSeverity.ERROR)
+                        severity = st.selectbox(
+                            "Severity",
+                            options=list(RuleSeverity),
+                            format_func=lambda s: s.value,
+                            key=f"{key_prefix}_severity",
+                        )
+
+                        if len(slots) > 1 and st.button(
+                            "Remove this rule", key=f"{key_prefix}_remove"
+                        ):
+                            _remove_slot(rule_type, slot)
+                            st.rerun()
+
+                        if enabled:
+                            base_id = f"{rule_type.value}__{column_name or 'dataset'}"
+                            used_rule_ids[base_id] = used_rule_ids.get(base_id, 0) + 1
+                            rule_id = (
+                                base_id
+                                if used_rule_ids[base_id] == 1
+                                else f"{base_id}__{used_rule_ids[base_id]}"
+                            )
+                            try:
+                                active_rules.append(
+                                    RuleDefinition(
+                                        rule_id=rule_id,
+                                        column_name=column_name,
+                                        rule_type=rule_type,
+                                        parameters=parameters,
+                                        severity=severity,
+                                    )
+                                )
+                            except ValidationError as exc:
+                                rule_errors.append(f"**{label}**: {exc}")
+
+                        if len(slots) > 1 and position < len(slots) - 1:
+                            st.divider()
+
+                    if st.button(f"Add another {label.lower()} rule", key=f"add_{rule_type.value}"):
+                        _add_slot(rule_type, column_names)
+                        st.rerun()
 
             for err in rule_errors:
                 st.error(err)

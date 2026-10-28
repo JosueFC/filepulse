@@ -19,7 +19,7 @@ architecture). Test count went from 219 to 264.
 | M-2 | Partly accepted | Future dates are ignored (and reported). Non-ISO date parsing in rules/profiler deferred; date inference now probes 200 values so ambiguous columns stay `string`. |
 | M-3 | Accepted | Deterministic segment sort key. |
 | M-4 | Accepted | Imported values seeded once per imported file; user edits persist. The same once-only rule now applies to all rule widgets (the "expected type" widget had the same overwrite bug). |
-| M-5 | Partly accepted | UI warns when extra rules of one type are not loaded. A multi-rule-per-type UI is deferred (needs a product decision, SOW 2.4). |
+| M-5 | Accepted (Day 19b) | The rule editor holds any number of rules per type ("Add another ... rule" / "Remove this rule"); imports load all of them; rule IDs are made unique. |
 | M-6 | Accepted | NaN/Infinity rejected, type checks on config JSON, null-rate input is a float percentage (no rounding), broader exception handling in UI. |
 | M-7 | Accepted | Markdown/LaTeX escaping at the render sink and for file/project names. Verified with AppTest on the escaped string; not re-run in a real browser. |
 | M-8 | Accepted | integer<->float and empty-column type changes are WARNING, not FAIL. |
@@ -33,10 +33,14 @@ architecture). Test count went from 219 to 264.
 | L-5 | Partly accepted | `streamlit>=1.60`. A lock file is deferred. |
 | L-6 | Accepted | ARCHITECTURE claims corrected; ADR links fixed (`0001-separate-core-from-ui.md`). |
 
+## Done after the first response (Day 19b)
+
+- **Excess-vs-proportional segment attribution**: each segment now has `expected_change` and `excess_change`, and the finding names the most unusual mover next to the raw top contributor (ARCHITECTURE 5.4).
+
+- **Multiple rules per rule type in the UI** (M-5), built at the user's request.
+
 ## Deferred, with reasons
 
-- **Excess-vs-proportional segment attribution** (reviewer's note on segment shares): changes what the numbers mean; planned before segment contribution appears in exported reports.
-- **Multiple rules per type in the UI**: a product decision, not a bug fix.
 - **Non-ISO date parsing in rules/profiler**, **dimensions-as-text ingestion**, **config-time cardinality warning**, **lock file**.
 
 ## Disagreements
