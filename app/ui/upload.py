@@ -22,6 +22,7 @@ from app.core.config import (
 )
 from app.core.ingestion import IngestionError, load_csv, schema_to_dataframe
 from app.core.profiler import profile_dataset
+from app.core.report import RULE_TYPE_LABELS, build_report
 from app.core.rules.engine import RuleEngineError, evaluate_rules
 from app.core.rules.schema import (
     EXPECTED_DATA_TYPES,
@@ -35,6 +36,7 @@ from app.core.rules.schema import (
 from app.ui import run_state
 from app.ui.compare import DRIFT_FINDINGS_KEY, render_compare_to_baseline
 from app.ui.findings_view import escape_markdown, render_finding
+from app.ui.report import render_report
 
 st.set_page_config(page_title="FilePulse — Upload", page_icon="📤", layout="wide")
 
@@ -46,16 +48,6 @@ st.set_page_config(page_title="FilePulse — Upload", page_icon="📤", layout="
 # app/core (profiler.py's SQL builders, schema.py's parameter validators,
 # engine.py's SQL builders and interpreters), now extended to the UI layer.
 
-RULE_TYPE_LABELS: dict[RuleType, str] = {
-    RuleType.UNIQUENESS: "Uniqueness",
-    RuleType.NOT_NULL: "Not null",
-    RuleType.MIN_VALUE: "Minimum value",
-    RuleType.MAX_DATE_AGE: "Maximum date age",
-    RuleType.NULL_RATE_THRESHOLD: "Null rate threshold",
-    RuleType.COLUMN_PRESENCE: "Column presence",
-    RuleType.EXPECTED_DATA_TYPE: "Expected data type",
-    RuleType.ROW_COUNT_RANGE: "Row count range",
-}
 
 # Rule types that default to "enabled" when no imported config says
 # otherwise — chosen because they have a universally reasonable default
@@ -443,7 +435,8 @@ else:
 
         if project is not None:
             st.success(f"Configuration **{escape_markdown(project.name)}** is valid.")
-            st.json(project.to_dict())
+            with st.expander("View configuration"):
+                st.json(project.to_dict())
             st.download_button(
                 "Download config as JSON",
                 data=project.to_json(),
@@ -451,6 +444,13 @@ else:
                 mime="application/json",
                 key="download_dataset_config",
             )
+
+            # The combined report is the primary screen, so it sits first;
+            # it is filled in at the end of the script, once the rule and
+            # drift results for this run are known.
+            st.divider()
+            report_slot = st.container()
+            profile_summary = None
 
             # --- Profiler report ---------------------------------
             st.divider()
@@ -461,6 +461,7 @@ else:
             except ConfigError as exc:
                 st.error(f"Could not profile this dataset: {exc}")
             else:
+                profile_summary = report
                 overview_col1, overview_col2 = st.columns(2)
                 overview_col1.metric("Rows", f"{report.row_count:,}")
                 overview_col2.metric("Columns", report.column_count)
@@ -696,12 +697,29 @@ else:
                     "rules changed since they were run. Click **Run rules** to refresh."
                 )
             if stored_results:
-                st.subheader("Rule results")
-                for result in stored_results:
-                    extra = []
-                    if result.offending_row_count is not None:
-                        extra.append(f"{result.offending_row_count} offending row(s)")
-                    render_finding(result, extra_details=extra)
+                with st.expander("Detailed rule results (technical view)"):
+                    for result in stored_results:
+                        extra = []
+                        if result.offending_row_count is not None:
+                            extra.append(f"{result.offending_row_count} offending row(s)")
+                        render_finding(result, extra_details=extra)
 
             st.divider()
-            render_compare_to_baseline(df, project, file_digest)
+            drift_findings, drift_stale = render_compare_to_baseline(df, project, file_digest)
+
+            stale_notes = []
+            if results_stale:
+                stale_notes.append(
+                    "The rule results are out of date, so they are left out of this report. "
+                    "Run the rules again to include them."
+                )
+            if drift_stale:
+                stale_notes.append(
+                    "The baseline comparison is out of date, so it is left out of this report. "
+                    "Compare to the baseline again to include it."
+                )
+            with report_slot:
+                render_report(
+                    build_report(project.name, profile_summary, stored_results, drift_findings),
+                    stale_notes=stale_notes,
+                )

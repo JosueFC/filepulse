@@ -454,6 +454,23 @@ and file loading and profiling are cached on the file bytes (M-9). Null-rate and
 thresholds are adjustable there; the statistical thresholds use the tuned
 defaults in `DriftConfig`.
 
+### 5.7 The unified report
+
+`app/core/report.py` assembles one `Report` from the profile, the rule results
+and the drift findings: an overall verdict (the worst status of any check), a
+plain-language headline ("Needs attention: 2 problems and 1 warning found in 9
+checks."), counts, and two sections (data quality checks; changes since the
+baseline), each ordered worst-first. A section whose checks were never run is
+kept and marked "not run" rather than dropped, so absence is never mistaken for a
+pass. `app/ui/report.py` only lays this out: verdict and counts first, what needs
+attention next, passed checks and the technical numbers collapsed. The same
+`Report` is what the HTML export (Day 21) renders, so the screen and the export
+cannot say different things. Rule and drift label dictionaries live in
+`report.py` and are shared with the other views.
+
+Only results that still match the file on screen enter the report (section 5.6);
+stale ones are left out with a visible note.
+
 ## 6. Decision records, and how they fit together
 
 | ADR | Decision | Where it shows up |

@@ -168,3 +168,10 @@ visual/UX confirmation and anything requiring a real browser session.
 6. In the rule editor open "Not null", click **Add another not null rule**: a second rule appears on an unused column. Run the rules: both results show. **Remove this rule** deletes it.
 7. Save the rule configuration with two not-null rules, re-import it: both load.
 8. Run a comparison where one big segment grows with the total: the finding says it is "moving in line with the overall trend" and names the most unusual mover.
+
+## Day 20: the report
+
+1. Build a config. Before running anything the **Report** shows "No checks have been run yet." and says which parts are missing.
+2. Run the rules and compare against a baseline: one verdict banner, three counts, problems listed first in plain words, "Passed checks" collapsed, technical numbers in small grey text.
+3. Hand the screen to someone who has not seen FilePulse: can they say what is wrong, and what changed, without help? That is the definition of done for this screen.
+4. Change a rule or a threshold: the report drops the stale part and says so.

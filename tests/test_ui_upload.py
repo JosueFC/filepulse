@@ -421,3 +421,56 @@ def test_compare_to_baseline_shows_unified_drift_report():
     assert any("Row count went from 8 to 4" in t for t in texts)
     assert any(s.value.startswith("**PASS**") for s in at.success)
     assert any(m.label == "Findings" for m in at.metric)
+
+
+# --- Unified report (Day 20) -------------------------------------------------
+
+
+def _all_text(at: AppTest) -> str:
+    parts = [m.value for m in at.markdown]
+    parts += [e.value for e in at.success] + [e.value for e in at.warning]
+    parts += [e.value for e in at.error] + [e.value for e in at.info]
+    parts += [c.value for c in at.caption]
+    return "\n".join(parts)
+
+
+def test_report_before_anything_is_run_says_so():
+    at = _upload_and_configure(AppTest.from_file(APP_PATH))
+
+    assert not at.exception
+    text = _all_text(at)
+    assert "No checks have been run yet." in text
+    assert "have not been run on this file yet" in text
+    assert "No baseline file has been compared yet." in text
+
+
+def test_report_combines_rules_and_baseline_in_plain_language():
+    at = _upload_and_configure(AppTest.from_file(APP_PATH))
+    next(b for b in at.button if b.label == "Run rules").click()
+    at.run(timeout=20)
+    _uploader(at, "Baseline CSV").set_value(("baseline.csv", BASELINE_CSV, "text/csv"))
+    at.run(timeout=20)
+    next(b for b in at.button if b.label == "Compare to baseline").click()
+    at.run(timeout=20)
+
+    assert not at.exception
+    text = _all_text(at)
+    assert "Needs attention:" in text
+    assert "PROBLEM" in text  # the duplicated order_id
+    assert "Row count went from 8 to 4" in text
+    assert {m.label for m in at.metric} >= {"Problems", "Worth a look", "Passed"}
+
+
+def test_report_leaves_out_results_that_are_out_of_date():
+    at = _upload_and_configure(AppTest.from_file(APP_PATH))
+    next(b for b in at.button if b.label == "Run rules").click()
+    at.run(timeout=20)
+    assert "Needs attention:" in _all_text(at)
+
+    severity_sb = next(sb for sb in at.selectbox if sb.key == "rule_uniqueness_severity")
+    severity_sb.set_value(severity_sb.options[1])
+    at.run(timeout=20)
+
+    text = _all_text(at)
+    assert "No checks have been run yet." in text
+    assert "left out of this report" in text
