@@ -615,11 +615,16 @@ else:
                             key=f"{key_prefix}_severity",
                         )
 
-                        if len(slots) > 1 and st.button(
-                            "Remove this rule", key=f"{key_prefix}_remove"
-                        ):
-                            _remove_slot(rule_type, slot)
-                            st.rerun()
+                        if len(slots) > 1:
+                            # on_click callbacks run before the next script
+                            # run, so no st.rerun() is needed (and behaviour
+                            # does not depend on the Streamlit version).
+                            st.button(
+                                "Remove this rule",
+                                key=f"{key_prefix}_remove",
+                                on_click=_remove_slot,
+                                args=(rule_type, slot),
+                            )
 
                         if enabled:
                             base_id = f"{rule_type.value}__{column_name or 'dataset'}"
@@ -645,9 +650,12 @@ else:
                         if len(slots) > 1 and position < len(slots) - 1:
                             st.divider()
 
-                    if st.button(f"Add another {label.lower()} rule", key=f"add_{rule_type.value}"):
-                        _add_slot(rule_type, column_names)
-                        st.rerun()
+                    st.button(
+                        f"Add another {label.lower()} rule",
+                        key=f"add_{rule_type.value}",
+                        on_click=_add_slot,
+                        args=(rule_type, column_names),
+                    )
 
             for err in rule_errors:
                 st.error(err)
