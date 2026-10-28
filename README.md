@@ -2,28 +2,22 @@
 
 [![CI](https://github.com/JosueFC/filepulse/actions/workflows/ci.yml/badge.svg)](https://github.com/JosueFC/filepulse/actions/workflows/ci.yml)
 
-A Streamlit app for exploring, profiling, and monitoring file-based datasets (CSV, Parquet, JSON, and anything DuckDB can read). FilePulse points at a folder or a set of files, uses DuckDB as its analytical engine, and gives you fast summaries, column-level statistics, drift detection, and simple anomaly scoring — all through a lightweight web UI.
+**Upload a CSV, set a few rules, and find out in plain language what is wrong with it and what changed since last time.**
 
-## Why
+FilePulse is a small web app for people who receive a data file every week or month and need to know whether they can trust it. It checks the file against rules you choose, compares it with the previous version, and produces one report: a verdict, the problems listed first in everyday words, and the technical detail tucked away for whoever wants it. The report downloads as a single HTML file you can send to a client.
 
-Ad-hoc file exploration usually means spinning up a notebook, writing the same profiling boilerplate, and eyeballing outputs. FilePulse packages that workflow into a repeatable app you can share with less-technical collaborators, while keeping the underlying logic pure and testable so it can also be reused from scripts, notebooks, or scheduled jobs.
+**Live app:** _add the Streamlit Community Cloud URL here after deploying (see "Deploying")._
 
-## Current Status (`v0.4-reporting`)
+## What it does
 
-What works today, end to end, in the Streamlit UI:
+1. **Load a CSV** and see its inferred column types. Delimiters are detected; messy files (wrong encoding, duplicate headers, ragged rows, binary files) get a plain error message instead of a crash.
+2. **Describe the dataset**: which column is the primary key and the date, and which are dimensions (categories) and metrics (numbers). Save and re-load that setup as JSON.
+3. **Profile it** with DuckDB: rows, columns, nulls and distinct values per column, metric statistics, duplicate keys, date range. The SQL used is shown.
+4. **Run data quality rules**: uniqueness, not-null, minimum value, date freshness, null-rate limit, column presence, expected type, row-count range. Add as many rules of each type as you need; save and re-load them as JSON.
+5. **Compare to a baseline** (the earlier file): schema changes, null-rate changes, row-volume changes, new or vanished category values, changes in the distribution of a metric, and a breakdown of *which segment* explains a metric's movement (adjusted for the overall trend, so a big segment that simply moved with everything else is not blamed).
+6. **Read one report**: Pass / Warning / Fail verdict, counts, what needs attention, then everything that passed. **Download it as HTML.**
 
-- **Upload a CSV** and see its inferred column schema (`app/core/ingestion.py`).
-- **Configure a "dataset project"** — pick the primary key, date column, dimension columns, and metric columns from the uploaded file's columns, with validation against the actual schema (`app/core/config.py`). Export/import the configuration as JSON.
-- **Profile the dataset via DuckDB** — row/column counts, per-column null and distinct stats, mean/std/min/max for metric columns, primary-key duplicate counts, and date-column min/max, with the underlying SQL visible in the UI (`app/core/profiler.py`).
-- **Run configurable data quality rules** — all 8 rule types (uniqueness, not-null, min/max-style value checks, date freshness, null-rate thresholds, column presence, expected type, row count range) can be enabled, adjusted, and run against the file, rendering Pass/Warning/Fail results with an explanation and, where relevant, an offending row count and observed-vs-expected values (`app/core/rules/`). Rule configuration exports/imports as JSON, same pattern as the dataset config.
-
-- **Compare to a baseline** — upload an earlier version of the file and run the whole drift suite in one call (schema, null-rate, row-volume, cardinality, and distribution drift, plus a segment breakdown of *where* a metric moved), shown as one report in the same Pass/Warning/Fail shape as rule results (`app/core/drift/`, `app/core/findings.py`).
-
-- **One combined report** — a plain-language verdict, counts, problems first, and the technical detail collapsed, built from the profile, the rule results and the baseline comparison (`app/core/report.py`), downloadable as a single HTML file (`app/core/report_export.py`; see "Report export" below).
-
-Drift defaults were tuned against seeded-problem and clean-control datasets; the evidence, expected-vs-actual results and known gaps are in [`docs/validation-log.md`](docs/validation-log.md).
-
-Not yet built: anomaly scoring, multi-file support, and any real persistence layer (configs are JSON-file round-trips today, not database-backed — see "Known Limitations" below). See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for how the pieces fit together, why DuckDB does the analytical work instead of pandas, and how the rules engine's registry pattern works and how drift detection is built. See [`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md) for a step-by-step guide to adding a new rule type.
+Results are tied to the inputs that produced them: change the file, the rules, the baseline or a threshold and the old result is marked out of date instead of silently staying on screen.
 
 ## Setup
 
@@ -45,11 +39,24 @@ pip install -e ".[dev]"
 pre-commit install
 
 # 5. Run the app
-streamlit run app/ui/upload.py
+streamlit run streamlit_app.py
 
 # 6. Run the tests (with a coverage report)
 pytest --cov
 ```
+
+To use the app without developing it, `pip install -r requirements.txt` is enough.
+
+## Deploying (Streamlit Community Cloud)
+
+The app is deployed from the GitHub repository; no server code is needed.
+
+1. Sign in at [share.streamlit.io](https://share.streamlit.io) with the GitHub account that owns the repo and choose **Create app**.
+2. Repository `JosueFC/filepulse`, branch `main`, main file path `streamlit_app.py`.
+3. In **Advanced settings** choose Python 3.12 or 3.13. Dependencies come from `requirements.txt`.
+4. Deploy, open the URL, and paste it into the "Live app" line above.
+
+Uploads are capped at 25 MB (`.streamlit/config.toml`) because the free tier has about 1 GB of memory. Files are processed in memory for the current session and are not stored. Nothing persists between sessions.
 
 ## Folder structure
 
@@ -74,6 +81,10 @@ filepulse/
 │       ├── run_state.py      # Keeps a result only while its inputs are unchanged
 │       └── findings_view.py  # Shared Finding rendering (Markdown-escaped)
 ├── .github/workflows/ # CI: pre-commit + tests (see docs/CONTRIBUTING.md)
+├── streamlit_app.py   # Entry point (also what the hosted app runs).
+├── requirements.txt   # Runtime deps for hosting; mirrors pyproject.toml.
+├── .streamlit/        # Server settings (upload size cap).
+├── CHANGELOG.md
 ├── scripts/           # Reproducible validation data + threshold study.
 ├── tests/             # Pytest suite (tests/data = validation CSVs). Covers `core` primarily;
 │                      # UI code has its own AppTest-driven test file.
@@ -104,13 +115,34 @@ The report can be downloaded as a single **HTML file** (the "Download report (HT
 - **Baselines are not stored.** "Compare to baseline" needs the earlier file re-uploaded each session; there is no history of past runs or saved baselines (same stand-in situation as configs).
 - **Drift is blind to small, localized shifts.** A change confined to a small segment (a few percent of rows) is inside normal aggregate noise, so the distribution and volume checks do not see it; the Day 17 validation measured this (`docs/validation-log.md`, finding F4). Per-segment drift detection is future work.
 - **Dataset project configuration is not persisted.** `app/core/config.py` defines a `DatasetProject` (primary key, date column, dimension columns, metric columns) with JSON export/import (`to_json`/`from_json`, `save_config`/`load_config`). This is a stand-in for real, database-backed persistence — there is no storage layer yet. A configuration only survives between sessions if the user manually downloads the JSON from the UI and re-uploads it later. Re-importing a saved config against a different file re-validates every referenced column against that file's schema, so a stale or mismatched config fails with a clear error rather than silently applying.
-- **Rule configuration is not persisted either**, for the same reason. `app/core/rules/schema.py`'s `rules_to_json`/`rules_from_json` give the same JSON-download/re-upload round-trip for a whole rule configuration. No report exporter exists yet to turn a run's `RuleResult`s into a shareable artifact — results are only ever shown live in the UI.
+- **Rule configuration is not persisted either**, for the same reason: `rules_to_json`/`rules_from_json` give a download/re-upload round-trip.
+
+## Documentation
+
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): how the pieces fit, why DuckDB does the analytical work, how rules and drift checks are built.
+- [`docs/adr/`](docs/adr): the decisions behind the design, one short record each.
+- [`docs/validation-log.md`](docs/validation-log.md): how the drift thresholds were tuned and what they miss.
+- [`docs/review-v0.3.md`](docs/review-v0.3.md) and [`docs/review-response-v0.3.md`](docs/review-response-v0.3.md): an independent review and what was done about each finding.
+- [`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md): adding a rule type, and how CI works.
+- [`docs/manual-testing.md`](docs/manual-testing.md): a click-through checklist.
+- [`CHANGELOG.md`](CHANGELOG.md): what changed from v0.1 to v1.0.
+
+## Roadmap
+
+Deliberately left for after the MVP (each is listed under Known Limitations as well):
+
+- **Persistence**: saved projects, baselines and run history (today everything lives in the session; configs are JSON files you download and re-upload).
+- **Scheduled and repeated runs**, so a new file is checked as it arrives instead of by hand.
+- **Per-segment drift detection**, to catch a shift confined to a small slice of the data.
+- **More inputs**: several files at once, and formats beyond CSV.
+- **Anomaly scoring** for single files with no baseline.
+- **Accounts and sharing**, for a hosted multi-user version.
 
 ## Development
 
 - **Formatting**: `black .`
 - **Linting**: `ruff check --fix .`
-- **Tests**: `pytest` (with coverage: `pytest --cov=app`)
+- **Tests**: `pytest` (with coverage: `pytest --cov`; CI requires 95% or more)
 - **All at once**: `pre-commit run --all-files`
 - **Adding a new rule type**: see [`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md) — a short, concrete walkthrough with a worked example.
 

@@ -1,0 +1,7 @@
+[server]
+# The free hosting tier has about 1 GB of memory and a 36 MB file needed roughly
+# 875 MB while profiling (independent review, finding M-9), so cap uploads.
+maxUploadSize = 25
+
+[browser]
+gatherUsageStats = false

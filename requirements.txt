@@ -1,0 +1,7 @@
+# Runtime dependencies for hosting (Streamlit Community Cloud reads this file).
+# Keep the minimums in step with pyproject.toml - tests/test_packaging.py checks it.
+streamlit>=1.60
+duckdb>=1.0
+pandas>=2.1
+scipy>=1.11
+pydantic>=2.6
